@@ -656,7 +656,7 @@ UI.orePicker(UI.showBox,"espOres",{Name="Show",Selected=state.espOres,Everything
 UI.toggle(UI.showBox,"espFiller","Include Stone and Cloud","Counts Stone and Cloud as part of All ores.")
 task.spawn(function() while alive do if state.esp then local ok,err=pcall(updateEsp) if not ok then warn("[MM2 Utility] ESP error: "..tostring(err)) end end task.wait(0.5) end end)
 --## Mined tab
-do local box=UI.tab.Mined:AddLeftGroupbox("Mined by autofarm","pickaxe") local summary=box:AddLabel("",true) box:AddButton({Text="Clear the list",DoubleClick=true,Risky=true,Tooltip="Click twice to start counting from zero.",
+do local box=UI.tab.Mined:AddLeftGroupbox("Mined by autofarm","pickaxe") local summary=box:AddLabel("",true) box:AddButton({Text="Clear the list",DoubleClick=true,Risky=true,Tooltip="Double-click to start counting from zero.",
 	Func=function() table.clear(mined.counts) mined.changed=true end}) local others,rares=box:AddLabel("",true),UI.tab.Mined:AddRightGroupbox("Rare ores","star"):AddLabel("",true) local function update() local entries,total,rareCount={},0,0
 	for name,count in pairs(mined.counts) do local rarity=oreRarity(name) total=total+count rareCount=rareCount+(rarity and count or 0) table.insert(entries,{name=name,count=count,rarity=rarity or 0,}) end table.sort(entries,function(a,b)
 	if a.rarity~=b.rarity then return a.rarity>b.rarity elseif FILLER[a.name]~=FILLER[b.name] then return not FILLER[a.name] elseif a.count~=b.count then return a.count>b.count end return a.name<b.name end)
@@ -690,7 +690,7 @@ UI.miscBox:AddButton({Text="Teleport to Ore",Tooltip="Goes to the nearest uncove
 UI.miscBox:AddButton({Text="Return to Surface",Func=function() if getRoot() and not session and not flag("Teleporting") then RS.TeleportTo:FireServer("Surface") end end,})
 do local box=UI.tab.Misc:AddRightGroupbox("Window","settings") local key=saved("menuKey","RightShift") if key=="None" or key=="Unknown" then key="RightShift" end
 	box:AddLabel("Show or hide"):AddKeyPicker("menuKey",{Default=key,DefaultModifiers=saved("menuMods",{}),NoUI=true,Text="Show or hide the menu"}) UI.key=Lib.Options.menuKey Lib.ToggleKeybind=UI.key
-	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and removes the menu. Click twice.",Func=function() Lib:Unload() end}) end
+	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and removes the menu. Double-click it.",Func=function() Lib:Unload() end}) end
 --## Saving settings and progress
 local function selectionList(set) local names={} for name in pairs(set) do table.insert(names,name) end table.sort(names) return names end
 local lastSaved
