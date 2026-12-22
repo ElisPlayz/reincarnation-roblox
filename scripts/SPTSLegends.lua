@@ -3,7 +3,7 @@
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
 --STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch races discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
---ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
+--ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI, which makes it ui.x, so give no other element that name. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
 --RULES: Luau allows 200 locals in the main chunk and about 110 are used, so put new things in S or a do...end block.
@@ -574,7 +574,7 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	Callback=function(choice) if not choice or S.buy==choice then return end S.buy,S.note,S.tries,S.retryAt=choice,nil,0,0 S.save() end}) ui.price=box:AddLabel("",true) end
 do local box=group(tab.Races,"Left","Rolling","dices")
 	toggle(box,"races","Roll races","Spends your Roll Tokens on race rolls as they come in. If the game's own auto roll is on, that goes first.") ui.rolls=box:AddLabel("",true)
-	ui.races=group(tab.Races,"Right","Your races","users"):AddLabel("",true) end
+	ui.raceList=group(tab.Races,"Right","Your races","users"):AddLabel("",true) end
 do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
@@ -647,7 +647,7 @@ local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key
 	S.x,S.y,S.w,S.h=at.X.Scale*area.X+at.X.Offset,at.Y.Scale*area.Y+at.Y.Offset,size.X.Offset,size.Y.Offset S.save() end
 	local orbs,counts=getOrbs(),{} for _,orb in ipairs(orbs) do counts[orb.Name]=(counts[orb.Name] or 0)+1 row(orb.Name) end
 	for name,line in pairs(rows) do setText(line,("%s: %d up, %d got"):format(kindName(name),counts[name] or 0,S.got[name] or 0)) end setText(ui.total,("%d orbs"):format(#orbs))
-	setText(ui.rolls,S.rollText()) setText(ui.races,S.raceText())
+	setText(ui.rolls,S.rollText()) setText(ui.raceList,S.raceText())
 	setText(ui.once,S.busy and "Stop and return" or "Collect once")
 	local active=S.trainFrom~=nil setText(ui.zone,not active and "Not training" or S.zone and ("Zone: %s %s%s"):format(S.zone.kind,S.zone.name,S.zone.safe and "" or " (deadly)") or "On the ground")
 	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
