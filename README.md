@@ -12,6 +12,7 @@ The repo has to be public for this link to work.
 | --- | --- | --- |
 | Malachite Miners 2 | 4052564609 | `scripts/MalachiteMiners2.lua` |
 | SPTS: Legends | 10148882036 | `scripts/SPTSLegends.lua` |
+| Azure Mines | 162580928 | `scripts/AzureMines.lua` |
 
 ## Adding a game
 

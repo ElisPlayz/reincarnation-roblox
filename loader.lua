@@ -7,6 +7,7 @@ local BASE_URL = "https://raw.githubusercontent.com/ElisPlayz/reincarnation-robl
 local GAMES = {
 	[4052564609] = { name = "Malachite Miners 2", file = "MalachiteMiners2.lua" },
 	[10148882036] = { name = "SPTS: Legends", file = "SPTSLegends.lua" },
+	[162580928] = { name = "Azure Mines", file = "AzureMines.lua" },
 }
 
 if not game:IsLoaded() then game.Loaded:Wait() end
