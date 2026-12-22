@@ -15,7 +15,8 @@
 -- Teleport: under 5000 studs, 0.5s cooldown, lands on the roof if the spot is occupied. Invisibility is a toggle; the character gets the tag "Invisibility".
 -- Orbs: workspace.SoulOrbs. Merchant: workspace.TravelingMerchant, 20 minutes. Zones: workspace.Main.TrainingAreasHitBoxes.BT (also PS, FS), attributes
 -- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer. RS.Modules.Data has the game's tables (FusionData, MerchantItems, RacesData).
---FILES in the executor's workspace: SPTSSouls_config.json, _webhook.txt (secret, never print it or put it here), _status.txt, _alerts.txt, _Obsidian_<commit>.lua (the library, downloaded once).
+--FILES in the executor's workspace: per account SPTSSouls_config_<UserId>.json, _status_<UserId>.txt, _alerts_<UserId>.txt (made with S.file);
+-- shared by all accounts _webhook.txt (secret, never print it or put it here), _Obsidian_<commit>.lua (the library, downloaded once), _config.json (first settings of a new account).
 local MAX_HOP=4800 --the skill's limit is 5000 studs
 local SWEEP_PAUSE={15,45} --random wait between auto sweeps, seconds
 --The window library, pinned to one reviewed version (raise UI_COMMIT to update it). Kept in a file so later runs don't download it again.
@@ -32,6 +33,11 @@ local useSkill=game:GetService("ReplicatedStorage").RemoteEvents.UseSkill local 
 if previous then previous.close() end
 local S={auto=false,once=false,stop=false,busy=false,returning=false, dead=false,finished=false,status="Idle",pattern="Mixed",got={}}
 env.SPTSSouls=S
+--Each account has its own files, named after its player ID, so alts don't overwrite each other. Older versions shared one file: settings are copied from it, and
+--with move=true (Discord messages, which only one account can own) the first account to run takes it over.
+function S.file(kind,ext,move) local shared="SPTSSouls_"..kind.."."..ext local own="SPTSSouls_"..kind.."_"..lp.UserId.."."..ext
+	if isfile and writefile and not isfile(own) and isfile(shared) then local ok,text=pcall(readfile,shared) if ok and #text>0 and pcall(writefile,own,text) and move then
+	if not (delfile and pcall(delfile,shared)) then pcall(writefile,shared,"") end end end return own end
 --## movement
 local char,root,hum local lastHop=0
 local function bindCharacter() char=lp.Character root=char and char:FindFirstChild("HumanoidRootPart") hum=char and char:FindFirstChildOfClass("Humanoid") end
@@ -184,14 +190,14 @@ if httpRequest and isfile and isfile(WEBHOOK_FILE) then webhook=readfile(WEBHOOK
 S.discord=webhook~=nil
 local HttpService=game:GetService("HttpService")
 --Returns ok, status code, body. Never prints the URL.
-function S.send(method,path,embed) if not webhook then return false,0 end local payload=HttpService:JSONEncode({ username=method=="POST" and "SPTS Alerts" or nil,
+function S.send(method,path,embed) if not webhook then return false,0 end if embed then embed.footer={text="Account: "..lp.Name} end local payload=HttpService:JSONEncode({ username=method=="POST" and "SPTS Alerts" or nil,
 	allowed_mentions={parse={}}, embeds={embed}, }) local code,body for _=1,3 do local ok,response=pcall(httpRequest,{Url=webhook..path,Method=method,
 	Headers={["Content-Type"]="application/json"}, Body=method~="DELETE" and payload or nil}) code=ok and response and response.StatusCode or 0
 	body=ok and response and response.Body or nil if code>=200 and code<300 then return true,code,body end if code>=400 and code<500 and code~=429 then break end task.wait(3)
 	end return false,code,body end
 --Sent alerts are remembered in a file so they can be deleted later, even after rejoining.
 --Only messages listed there are ever deleted.
-local ALERTS_FILE="SPTSSouls_alerts.txt" local ALERT_MIN_AGE=30 --seconds an alert stays up before a board update may clear it
+local ALERTS_FILE=S.file("alerts","txt",true) local ALERT_MIN_AGE=30 --seconds an alert stays up before a board update may clear it
 local function loadAlerts() local ok,list=pcall(function() return HttpService:JSONDecode(readfile(ALERTS_FILE)) end) return ok and type(list)=="table" and list or {} end
 local function saveAlerts(list) pcall(writefile,ALERTS_FILE,HttpService:JSONEncode(list)) end
 function S.post(title,text,color) local ok,code,body=S.send("POST","?wait=true",{title=title,description=text,color=color}) if not ok then
@@ -455,7 +461,7 @@ function S.rollText() return ("%s\nRoll Tokens: %s\nTime to use them: %s\nSpent 
 end
 --## server monitor
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
-local STATUS_FILE="SPTSSouls_status.txt" local STATUS_EVERY=60 --seconds between updates
+local STATUS_FILE=S.file("status","txt",true) local STATUS_EVERY=60 --seconds between updates
 local FLAG_ALERT_GAP=30 --at most one flag alert in this many seconds
 local FLAGS={ {object="Flag",name="Fort (2x stats)"}, {object="SoulFlag",name="Soul flag (2x Souls)"}, {object="TPMFlag",name="TPM flag (1.5x tokens)"}, }
 local okFusion,FusionData=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.FusionData) end)
@@ -500,7 +506,7 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","discord","server"}
+local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
 function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
@@ -584,7 +590,7 @@ do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=no
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
 	if not webhook then box:AddLabel("Put your webhook link in "..WEBHOOK_FILE.." in the executor's workspace folder, then run the script again.",true) end end
-do local box=group(tab.Settings,"Left","Window","settings")
+do local box=group(tab.Settings,"Left","Window","settings") box:AddLabel("Settings of "..lp.Name,true)
 	box:AddLabel("Shows or hides the window:",true) box:AddLabel("Key"):AddKeyPicker("MenuKeybind",{Default=S.key,NoUI=true,Text="Show or hide the window"}) local picker=Lib.Options.MenuKeybind
 	Lib.ToggleKeybind=picker picker:OnChanged(function() if S.key~=picker.Value then S.key=picker.Value S.save() end end)
 	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and brings you back. Click twice.",Func=function() S.close() end})
