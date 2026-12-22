@@ -1,12 +1,12 @@
 --SPTS: Legends script (GameId 10148882036): orb collector, merchant, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train respawn invisible watch discord server. Choices: pattern buy(index in BUYS) tab x y w h key(shows or hides the window).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk respawn invisible watch discord server. Choices: pattern buy(index in BUYS) tab x y w h key(shows or hides the window) minutes.
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
---RULES: Luau allows 200 locals in the main chunk and about 145 are used, so put new things in S or a do...end block.
+--RULES: Luau allows 200 locals in the main chunk and about 130 are used, so put new things in S or a do...end block.
 -- One loop (last section) does every movement job: merchant > stop training > sweep > train > hold. Don't move the player from anywhere else.
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
 -- Check alive() after anything that waits; call bindCharacter() first. Judge death with isDead, not Health. Buying sends one request, never retried blindly.
@@ -213,15 +213,28 @@ local function sweep() bindCharacter() if not alive() then S.status="Waiting for
 	S.got[kind]=(S.got[kind] or 0)+1 end local t,pause=os.clock(),PATTERNS[pattern].timer(step,wasRare) S.lastPause=pause
 	while os.clock()-t<pause and not S.stop do task.wait() end end if not alive() then S.status="Character died or reset" return end S.status="Returning" if goHome(home) then
 	S.status=("Done: %d/%d (%s)"):format(got,total,pattern) else S.auto=false S.status="Couldn't return, auto stopped" end end
---## death training
---Zones above your level train much faster but kill you. Measured in game: each tick is
---about half a second and costs 5% health x (zone requirement / your Body Toughness),
---you heal about 0.5% per tick, and the killing tick gives nothing. Dying costs nothing.
+--## training
+--Being inside a zone trains its stat about twice a second, no tool needed. Fist Strength and Psychic Power zones above your level kill you and give nothing.
+--Body Toughness zones above your level train much faster but kill you. Measured: each tick costs 5% health x (zone requirement / your Body Toughness),
+--you heal about 0.5% per tick, and the killing tick gives nothing. Dying costs nothing. Without death training only zones that can't kill you are used.
+--Movement Speed rises while moving on the ground, Jump Force from JF_Train while in the air, both anywhere, so they train on top of the zone's stat.
+--S: train(death training) bt fs ps ms jf(stats to train) minutes(per stat, when they take turns) afk turn(BT FS PS or GROUND) moveAt(next AFK move).
+local training,trainStep,stopTraining,gains
+do
 local TICK,DAMAGE,HEAL=0.51,5,0.5 local ZONE_CHECK=5 --seconds between checks for a better zone
 local BETTER=1.05 --how much better another zone must be to move to it
 local FORGET=600 --measured trips and unreachable zones are retried after this
-S.train,S.deaths,S.trainFrom,S.zone=false,0,nil,nil
+local AFK_EVERY,AFK_DISTANCE=15*60,100 --seconds between AFK moves, and how far they go
+local ATTR={BT="BodyToughness",FS="FistStrength",PS="PsychicPower",MS="MovementSpeed",JF="JumpForce"} local ORDER={"BT","FS","PS","MS","JF"}
+S.train,S.bt,S.fs,S.ps,S.ms,S.jf,S.afk,S.minutes=false,false,false,false,false,false,true,10 S.deaths,S.trainFrom,S.zone=0,nil,nil
 local trainHome,trainSpot local spawnPoint --where you last respawned
+local function on(kind) return S[kind:lower()] or kind=="BT" and S.train end
+function training() for _,kind in ipairs(ORDER) do if on(kind) then return true end end return false end
+function S.trainOff() S.train,S.bt,S.fs,S.ps,S.ms,S.jf=false,false,false,false,false,false end
+--How much each trained stat has grown since training started.
+function gains(separator) local parts={} for _,kind in ipairs(ORDER) do if on(kind) and S.trainFrom then local ratio=level(ATTR[kind])/math.max(S.trainFrom[kind],1)
+	parts[#parts+1]=ATTR[kind]:gsub("(%l)(%u)","%1 %2").." "..(ratio<10 and ("+%.4g%%"):format((ratio-1)*100) or ("x%.3g"):format(ratio)) end end
+	return table.concat(parts,separator) end
 local trips,blocked={},{} --per zone: measured seconds lost per death; when it was unreachable
 --Seconds lost per death in a zone, beyond its useful ticks: respawning and travelling
 --back. Measured while training; until then guessed from the distance to the spawn.
@@ -229,53 +242,117 @@ local function tripTime(part) local trip=trips[part] if trip and os.clock()-trip
 	return 0.6+0.55*math.ceil((part.Position-(spawnPoint or Vector3.new(0,250,0))).Magnitude/MAX_HOP) end
 --Ticks you get per life, or nil if the zone can't kill you.
 local function lifeTicks(requirement) local loss=DAMAGE*requirement/math.max(level("BodyToughness"),1)-HEAL return loss>0 and math.ceil(100/loss)-1 or nil end
+--Nil if you shouldn't train there.
 local function zoneInfo(part) local requirement=tonumber(part:GetAttribute("Requirement")) local multiplier=tonumber(part:GetAttribute("Multiplier"))
-	if not (part:IsA("BasePart") and requirement and multiplier) then return end local ticks=lifeTicks(requirement)
-	return {part=part,name=part.Name:match("^%s*(.-)%s*$"),requirement=requirement,safe=not ticks,
-	rate=ticks and ticks*multiplier/(ticks*TICK+tripTime(part)) or multiplier/TICK} end
-local function bestZone() local best for _,part in ipairs(workspace.Main.TrainingAreasHitBoxes.BT:GetChildren()) do local zone=zoneInfo(part)
+	if not (part:IsA("BasePart") and requirement and multiplier) then return end
+	local zone={part=part,kind=S.turn,name=part.Name:match("^%s*(.-)%s*$"),requirement=requirement,safe=true,rate=multiplier/TICK}
+	if S.turn~="BT" then return requirement<=level(ATTR[S.turn]) and zone or nil end local ticks=lifeTicks(requirement) if ticks then if not S.train then return end
+	zone.safe,zone.rate=false,ticks*multiplier/(ticks*TICK+tripTime(part)) end return zone end
+local function bestZone() local best for _,part in ipairs(workspace.Main.TrainingAreasHitBoxes[S.turn]:GetChildren()) do local zone=zoneInfo(part)
 	if zone and not (blocked[part] and os.clock()-blocked[part]<FORGET) and (not best or zone.rate>best.rate) then best=zone end end return best end
---Your Body Toughness decides which zone is best, so the choice is repeated as it changes.
+--Your stats decide which zone is best, so the choice is repeated as they change.
 --Without this you'd stay for good in a zone that has stopped killing you.
 local zoneCheckAt=0 local entered,lifeStart --the zone and time of this life's start, for measuring trips
-local function chooseZone() if S.zone and S.zone.part.Parent and os.clock()-zoneCheckAt<ZONE_CHECK then return end zoneCheckAt=os.clock()
-	local current=S.zone and S.zone.part.Parent and not blocked[S.zone.part] and zoneInfo(S.zone.part) local best=bestZone()
+local function chooseZone() if S.zone and S.zone.part.Parent and (S.zone.safe or S.train) and os.clock()-zoneCheckAt<ZONE_CHECK then return end zoneCheckAt=os.clock()
+	local current=S.zone and S.zone.part.Parent and not blocked[S.zone.part] and zoneInfo(S.zone.part) or nil local best=bestZone()
 	if current and (not best or best.part==current.part or best.rate<current.rate*BETTER) then S.zone=current return end if S.zone and best then
 	print(("[Training] Moving from %s to %s"):format(S.zone.name,best.name)) end S.zone,trainSpot,lifeStart=best,nil,nil
 	--Nothing reachable at all: the teleports are failing, not the zones, so start over.
 	if not best then table.clear(blocked) S.zone=bestZone() end end
-local function inZone(part) local p,half=part.CFrame:PointToObjectSpace(root.Position),part.Size/2
-	return math.abs(p.X)<half.X and math.abs(p.Y)<half.Y and math.abs(p.Z)<half.Z end
---A random open spot in the zone, so the teleport isn't pushed onto a roof.
-local function zoneSpot(part) local overlap=OverlapParams.new() overlap.FilterDescendantsInstances={char} for _=1,40 do
-	local spot=part.CFrame*Vector3.new(part.Size.X*rng:NextNumber(-0.3,0.3), part.Size.Y*rng:NextNumber(-0.3,0.3),part.Size.Z*rng:NextNumber(-0.3,0.3)) local clear=true
-	for _,other in ipairs(workspace:GetPartBoundsInBox(CFrame.new(spot),Vector3.new(6,8,6),overlap)) do if other.CanCollide then clear=false break end end
-	if clear then return spot end end return part.Position end
+--Which stats take turns. Movement Speed needs a floor: if none of the zones in use has one, it gets a turn of its own on the ground.
+local skipped,hasFloor={},{} local turnAt,airTime=0,0
+local function chooseTurn() local list,floor={},false for _,kind in ipairs({"BT","FS","PS"}) do
+	if on(kind) and not (skipped[kind] and os.clock()-skipped[kind]<60) then list[#list+1]=kind floor=floor or hasFloor[kind]~=false end end
+	if S.ms and not floor or S.jf and #list==0 then list[#list+1]="GROUND" end local i=table.find(list,S.turn)
+	if i and (#list==1 or os.clock()-turnAt<S.minutes*60) then return true end S.turn=list[i and i%#list+1 or 1] turnAt,airTime,zoneCheckAt=os.clock(),0,0
+	S.zone,trainSpot,lifeStart=nil,nil,nil return S.turn~=nil end
+local function inside(part,at) local p,half=part.CFrame:PointToObjectSpace(at),part.Size/2 return math.abs(p.X)<half.X and math.abs(p.Y)<half.Y and math.abs(p.Z)<half.Z end
+local function inZone(part) return inside(part,root.Position) end
+--Where you'd stand on the first floor at most `depth` below p.
+local function floorUnder(p,depth) local params=RaycastParams.new() params.FilterDescendantsInstances={char} params.RespectCanCollide=true
+	local hit=workspace:Raycast(p,Vector3.new(0,-math.max(depth,0.1),0),params) return hit and hit.Position+Vector3.new(0,3.2,0) end
+--standing: allows sloped ground under your feet.
+local function isClear(spot,standing) local overlap=OverlapParams.new() overlap.FilterDescendantsInstances={char}
+	for _,other in ipairs(workspace:GetPartBoundsInBox(CFrame.new(spot+Vector3.new(0,standing and 1 or 0,0)),standing and Vector3.new(4,4,4) or Vector3.new(6,8,6),overlap)) do
+	if other.CanCollide then return false end end return true end
+--Half a zone's height. Some zones are tilted, so Size.Y isn't it.
+local function halfHeight(part) local c,s=part.CFrame,part.Size return (math.abs(c.RightVector.Y)*s.X+math.abs(c.UpVector.Y)*s.Y+math.abs(c.LookVector.Y)*s.Z)/2 end
+local function zoneFloor(part,from) local floor=floorUnder(from,from.Y-part.Position.Y+halfHeight(part)+3) return floor and inside(part,floor) and floor or nil end
+--A random open spot in the zone, so the teleport isn't pushed onto a roof. Prefers somewhere to stand: half the tries look down from the zone's top,
+--where the first surface is always open. isClear sees big rocks as full boxes.
+--away: the spot closest to AFK_DISTANCE from where you are, or nil if there's none.
+local function zoneSpot(part,away) local best,off local r=away and 0.45 or 0.3 for try=1,away and 120 or 40 do
+	local spot=part.CFrame*Vector3.new(part.Size.X*rng:NextNumber(-r,r),part.Size.Y*rng:NextNumber(-r,r),part.Size.Z*rng:NextNumber(-r,r))
+	if try%2==0 then spot=Vector3.new(spot.X,part.Position.Y+halfHeight(part)-1,spot.Z) end
+	local floor=zoneFloor(part,spot) if try%2==0 and floor or try%2==1 and isClear(floor or spot,floor~=nil) then spot=floor or spot local score=floor and 0 or 60
+	if away then score=score+math.abs(dist(spot)-AFK_DISTANCE) elseif floor then return spot end if not off or score<off then best,off=spot,score end end end
+	return best or not away and part.Position or nil end
+--Open ground around AFK_DISTANCE away, or as far as the ground goes, for training outside zones. Stays near where training was switched on.
+local function groundAway() local best,off for _=1,120 do local a,far=rng:NextNumber(0,2*math.pi),AFK_DISTANCE*rng:NextNumber(0.1,1)
+	local spot=floorUnder(root.Position+Vector3.new(math.cos(a)*far,30,math.sin(a)*far),90) if spot and (spot-(trainHome or spot)).Magnitude<AFK_DISTANCE*2 then
+	local d=math.abs(dist(spot)-AFK_DISTANCE) if not off or d<off then best,off=spot,d end end end return best end
+local function afkMove(find) if os.clock()<S.moveAt then return end S.moveAt=os.clock()+AFK_EVERY if not S.afk then return end local spot=find() if not spot then return end
+	local from=root.Position trainSpot=spot hop(spot) if alive() then S.moved=dist(from) print(("[Training] AFK move, %d studs"):format(S.moved)) end end
+--The heaviest weight you can use, which multiplies Movement Speed and Jump Force. What you wore before is put back.
+local okWeights,WEIGHTS=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.Weights) end) local weighedAt,wore=0,nil
+local function setWeight() if not okWeights then return end local has=char:GetAttribute("Weights") if not (S.ms or S.jf) then if wore==nil then return end
+	local old="Unequip" for i,weight in ipairs(WEIGHTS) do if weight.Requirements==wore then old=i end end wore=nil Remotes.SetWeight:FireServer(old) return end
+	local can=math.min(S.ms and level("MovementSpeed") or math.huge,S.jf and level("JumpForce") or math.huge) local best
+	for i,weight in ipairs(WEIGHTS) do if weight.Requirements<=can then best=i end end if wore==nil then wore=has or false end
+	if best and has~=WEIGHTS[best].Requirements and os.clock()-weighedAt>2 then weighedAt=os.clock() Remotes.SetWeight:FireServer(best) end end
+--Runs in small circles and jumps while trainStep keeps activeUntil ahead. Your own movement keys come first. Speed is lowered so you stay in place.
+local activeUntil,angle,jumpedAt,slowed=0,0,0,nil local okControls,controls=pcall(function() return require(lp.PlayerScripts.PlayerModule):GetControls() end)
+local function exercise(dt) local active=not S.dead and not S.busy and os.clock()<activeUntil and (S.ms or S.jf) and alive()
+	S.driving=okControls and controls:GetMoveVector().Magnitude>0 if not active or S.driving then if slowed then
+	slowed.hum.WalkSpeed,slowed.hum.JumpPower,slowed=slowed.walk,slowed.jump,nil end if not active then return end end local air=hum.FloorMaterial==Enum.Material.Air
+	if S.jf and air and os.clock()-jumpedAt>(lp:GetAttribute("TrainingCooldownMultiplier") or 1)+0.05 then jumpedAt=os.clock() Remotes.JF_Train:FireServer() end
+	if S.driving then return end if not slowed or slowed.hum~=hum then slowed={hum=hum,walk=hum.WalkSpeed,jump=hum.JumpPower} end hum.WalkSpeed,hum.JumpPower=16,50
+	if S.ms then angle=angle+dt*4 hum:Move(Vector3.new(math.cos(angle),0,math.sin(angle)),false) end
+	--With both on the ground: 10 seconds running, 10 jumping.
+	if S.jf and not air and (not S.ms or os.clock()%20<10) and hum:GetState()==Enum.HumanoidStateType.Running then hum:ChangeState(Enum.HumanoidStateType.Jumping) end end
+--After the game's own controls, which would cancel the movement.
+do local name="SPTSSouls"..os.clock() local run=game:GetService("RunService") run:BindToRenderStep(name,Enum.RenderPriority.Character.Value+5,function(dt)
+	if S.finished then run:UnbindFromRenderStep(name) else pcall(exercise,dt) end end) end
+--Fist Strength zones only train by themselves with the game's "Auto Train [FS]" setting on. Without it, use the tool like a player would.
+local function punch() local needed=S.turn=="FS" and S.trainFrom and lp:GetAttribute("AutoTrain")~=true local held=char:FindFirstChild("FistStrength")
+	if needed then local tool=held or lp.Backpack:FindFirstChild("FistStrength") if not tool then return end S.punching=true if not held then hum:EquipTool(tool) end tool:Activate()
+	elseif S.punching then S.punching=nil if held then hum:UnequipTools() end end end
 local trainedLife local misses=0
 --One full life, from entering a zone to entering it again, shows what a death really costs.
-local function measureTrip(zone) local now=os.clock() if entered==zone.part and lifeStart then local ticks=lifeTicks(zone.requirement)
+local function measureTrip(zone) local now=os.clock() if zone.safe then return end if entered==zone.part and lifeStart then local ticks=lifeTicks(zone.requirement)
 	local seconds=ticks and now-lifeStart-ticks*TICK if seconds and seconds>0 and seconds<20 then local old=trips[zone.part]
 	trips[zone.part]={at=now,seconds=old and (old.seconds+seconds)/2 or seconds} end end entered,lifeStart=zone.part,now end
-local function trainStep() bindCharacter()
-	--A sweep or the merchant came in between, so this life can't be timed.
-	if os.clock()-(S.stepped or 0)>0.5 then lifeStart=nil end if not alive() then if trainedLife then S.deaths,trainedLife=S.deaths+1,false end
-	zoneCheckAt,trainSpot,S.status=0,nil,"Death training: respawning" if not respawn() then task.wait(1) else spawnPoint=root and root.Position or spawnPoint end return end
-	if not S.trainFrom then S.trainFrom,S.trainAt,S.deaths=level("BodyToughness"),os.clock(),0 trainHome,S.hold=S.hold or root.Position,nil end chooseZone()
-	if not S.zone then S.train,S.status=false,"No training zone found" return end if not inZone(S.zone.part) then S.status,S.stop="Heading to "..S.zone.name,false
+--Only falling with no floor close below needs a teleport. A jump doesn't.
+local function dropping(floor) return falling() and not (floor and root.Position.Y-floor.Y<15) end
+local function groundStep() if S.driving then trainSpot=root.Position end trainSpot=trainSpot or floorUnder((trainHome or root.Position)+Vector3.new(0,2,0),3000)
+	or spawnPoint or root.Position if dist(trainSpot)>60 or dropping(floorUnder(root.Position,60)) then S.status,S.stop="Heading to the ground",false
+	if not travel(trainSpot,20) and alive() then trainSpot=nil task.wait(0.5) end return end afkMove(groundAway) return true end
+local function zoneStep() chooseZone() local zone=S.zone if not zone then skipped[S.turn]=os.clock() return end if not inZone(zone.part) then
+	S.status,S.stop="Heading to "..zone.name,false airTime=0
 	--Low tolerance isn't needed: anywhere inside the zone counts.
-	trainSpot=zoneSpot(S.zone.part) for _=1,8 do if not alive() or not S.train or inZone(S.zone.part) then break end local d=dist(trainSpot)
-	hop(d>MAX_HOP and root.Position+(trainSpot-root.Position).Unit*MAX_HOP or trainSpot) end if not alive() then return end if not inZone(S.zone.part) then misses=misses+1
-	if misses>=3 then misses,blocked[S.zone.part],zoneCheckAt=0,os.clock(),0 warn("[Training] Can't reach "..S.zone.name..", trying another zone") end return end misses=0
+	trainSpot=zoneSpot(zone.part) for _=1,8 do if not alive() or not training() or inZone(zone.part) then break end local d=dist(trainSpot)
+	hop(d>MAX_HOP and root.Position+(trainSpot-root.Position).Unit*MAX_HOP or trainSpot) end if not alive() then return end if not inZone(zone.part) then misses=misses+1
+	if misses>=3 then misses,blocked[zone.part],zoneCheckAt=0,os.clock(),0 warn("[Training] Can't reach "..zone.name..", trying another zone") end return end misses=0
 	elseif falling() then
 	--The best zones have no floor, so teleport back up to stay inside.
-	trainSpot=trainSpot or zoneSpot(S.zone.part) hop(trainSpot) if not alive() then return end end if not trainedLife then trainedLife=true measureTrip(S.zone) end
-	S.status=("%s%s: %d deaths, +%.1f%%"):format(S.zone.name,S.zone.safe and " (safe)" or "", S.deaths,(level("BodyToughness")/math.max(S.trainFrom,1)-1)*100) task.wait(0.1)
+	local floor=zoneFloor(zone.part,root.Position) if dropping(floor) then trainSpot=floor or trainSpot or zoneSpot(zone.part) hop(trainSpot) if not alive() then return end end end
+	if hum.FloorMaterial~=Enum.Material.Air then hasFloor[S.turn],airTime=true,0 else airTime=airTime+math.min(os.clock()-(S.stepped or 0),1)
+	if airTime>4 then hasFloor[S.turn]=false end end if not trainedLife then trainedLife=true measureTrip(zone) end afkMove(function() return zoneSpot(zone.part,true) end) return true end
+function trainStep() bindCharacter()
+	--A sweep or the merchant came in between, so this life can't be timed.
+	if os.clock()-(S.stepped or 0)>0.5 then lifeStart=nil end if not alive() then if trainedLife then S.deaths,trainedLife=S.deaths+1,false end
+	zoneCheckAt,trainSpot,S.status=0,nil,"Training: respawning" if not respawn() then task.wait(1) else spawnPoint=root and root.Position or spawnPoint end return end
+	if not S.trainFrom then S.trainFrom,S.trainAt,S.deaths={},os.clock(),0 for kind,attribute in pairs(ATTR) do S.trainFrom[kind]=level(attribute) end
+	trainHome,S.hold,S.moveAt=S.hold or root.Position,nil,os.clock()+AFK_EVERY end setWeight() if not chooseTurn() then S.status="No training zone for your level yet" task.wait(1) return end
+	punch() local there if S.turn=="GROUND" then there=groundStep() else there=zoneStep() end if not there or not alive() then return end activeUntil=os.clock()+2
+	S.status=("%s: %s%s"):format(S.zone and S.zone.kind.." "..S.zone.name..(S.zone.safe and "" or " (deadly)") or "On the ground",S.train and S.deaths.." deaths, " or "",gains(", ")) task.wait(0.1)
 	end
---Leaves the lethal zone and goes back to where training was switched on.
-local function stopTraining() S.status="Leaving the training zone" bindCharacter() if not alive() then respawn() end
+--Leaves the zone and goes back to where training was switched on.
+function stopTraining() S.status="Leaving the training zone" activeUntil=0 bindCharacter() if not alive() then respawn() end if alive() then pcall(setWeight) S.turn=nil pcall(punch) end
 	local back=alive() and trainHome and goHome(trainHome) if back then S.hold=trainHome end
-	S.status=back and ("Training done: %d deaths"):format(S.deaths) or "Training stopped, couldn't return"
-	S.trainFrom,S.zone,trainHome,trainSpot,trainedLife,lifeStart=nil,nil,nil,nil,false,nil end
+	S.status=back and "Training done" or "Training stopped, couldn't return"
+	S.trainFrom,S.zone,S.turn,trainHome,trainSpot,trainedLife,lifeStart=nil,nil,nil,nil,nil,false,nil table.clear(skipped) table.clear(hasFloor) end
+end
 --## server monitor
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
 local STATUS_FILE="SPTSSouls_status.txt" local STATUS_EVERY=60 --seconds between updates
@@ -311,9 +388,8 @@ local function statusEmbed() local lines={ ("**Players:** %d/%d"):format(#Player
 	or "On the map") local _,at=findMerchant() lines[#lines+1]="**Merchant:** "..(at and ("Here at %d, %d, %d, gone by <t:%d:t> at the latest")
 	:format(at.X,at.Y,at.Z,(S.visitAt or os.time())+1200) or "Away") lines[#lines+1]=S.lastPurchase local rare,orbs=0,getOrbs()
 	for _,orb in ipairs(orbs) do rare=rare+(rank(orb)>0 and 1 or 0) end lines[#lines+1]=("**Orbs:** %d (%d rare)"):format(#orbs,rare) lines[#lines+1]=""
-	lines[#lines+1]="**Your Souls:** "..short(level("Souls")) lines[#lines+1]=fusionLine() if S.train and S.trainFrom then
-	lines[#lines+1]=("**Death training:** %d deaths, Body Toughness +%.1f%% in %s"):format(S.deaths,
-	(level("BodyToughness")/math.max(S.trainFrom,1)-1)*100,duration(os.clock()-S.trainAt)) end
+	lines[#lines+1]="**Your Souls:** "..short(level("Souls")) lines[#lines+1]=fusionLine() if S.trainFrom and training() then
+	lines[#lines+1]=("**Training:** %s in %s%s"):format(gains(", "),duration(os.clock()-S.trainAt),S.train and (", %d deaths"):format(S.deaths) or "") end
 	lines[#lines+1]=("\nUpdated <t:%d:R>. If this gets old, you're no longer connected."):format(os.time())
 	return {title="Server status",description=table.concat(lines,"\n"), color=held==#FLAGS and 0x2ECC71 or held>0 and 0xF1C40F or 0xE74C3C} end
 local statusId=isfile and isfile(STATUS_FILE) and readfile(STATUS_FILE):match("%d+") or nil
@@ -324,9 +400,9 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","respawn","invisible","watch","discord","server"}
+local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","respawn","invisible","watch","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
-function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=BUYS[S.buy].name,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key}
+function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=BUYS[S.buy].name,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
 	if not ok then warn("[Config] Couldn't save: "..tostring(err)) end end
 --Anything missing or invalid in the file keeps its default.
@@ -334,7 +410,7 @@ local function loadConfig() if not (isfile and isfile(CONFIG_FILE)) then return 
 	local ok,config=pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end) if not ok or type(config)~="table" then
 	warn("[Config] Settings file is damaged, using the defaults") return end for _,key in ipairs(TOGGLES) do if type(config[key])=="boolean" then S[key]=config[key] end end
 	if not webhook then S.discord,S.server=false,false end if table.find(PATTERN_ORDER,config.pattern) then S.pattern=config.pattern end for i,buy in ipairs(BUYS) do
-	if buy.name==config.buy then S.buy=i end end S.tab=config.tab
+	if buy.name==config.buy then S.buy=i end end S.tab=config.tab if type(config.minutes)=="number" then S.minutes=math.clamp(math.floor(config.minutes),1,60) end
 	if type(config.key)=="string" and pcall(function() return Enum.KeyCode[config.key] end) then S.key=config.key end
 	--Size and position are kept on screen, in case the game window is smaller now. The library limits the size itself.
 	local screen=workspace.CurrentCamera.ViewportSize if type(config.width)=="number" and type(config.height)=="number" then S.w,S.h=config.width,config.height end
@@ -356,9 +432,17 @@ if tab[S.tab] then tab[S.tab]:Show() end
 local function toggle(box,key,text,tip,extra) local info={Text=text,Tooltip=tip,Default=S[key],Callback=function(on) if S[key]==on then return end S[key]=on
 	if key=="auto" and not on and S.busy then S.stop=true end S.save() end} for k,v in pairs(extra or {}) do info[k]=v end ui[key]=box:AddToggle(key,info) end
 local function setText(label,text) if label.Text~=text then label:SetText(text) end end
-do local box=tab.Training:AddLeftGroupbox("Death training","skull")
-	toggle(box,"train","Death training","Trains Body Toughness in the fastest zone for you, dying and coming back. Turning it off brings you back.")
-	ui.zone=box:AddLabel("Zone: none") ui.deaths=box:AddLabel("Deaths: 0")
+do local box=tab.Training:AddLeftGroupbox("Stats to train","dumbbell")
+	toggle(box,"bt","Body Toughness","Trains in the best zone that can't kill you.")
+	toggle(box,"train","Death training","Trains Body Toughness in the fastest zone for you, even one that kills you, and comes back each time.")
+	toggle(box,"fs","Fist Strength","Trains in the best zone for your level.")
+	toggle(box,"ps","Psychic Power","Trains in the best zone for your level.")
+	toggle(box,"ms","Movement Speed","Runs in small circles with your heaviest weight while training the others. Zones without a floor don't count, so then it takes turns on the ground.")
+	toggle(box,"jf","Jump Force","Jumps or falls with your heaviest weight while training the others.")
+	box:AddSlider("minutes",{Text="Time per stat",Default=S.minutes,Min=1,Max=60,Rounding=0,Suffix=" min",Tooltip="Each zone stat gets this long before moving to the next one.",
+	Callback=function(n) if S.minutes==n then return end S.minutes=n S.changedAt=os.clock() end})
+	toggle(box,"afk","AFK move every 15 minutes","Teleports about 100 studs, staying in the same training zone.")
+	box=tab.Training:AddRightGroupbox("Progress","trending-up") ui.zone=box:AddLabel("",true) ui.gains=box:AddLabel("",true) ui.deaths=box:AddLabel("") ui.move=box:AddLabel("")
 	box=tab.Training:AddRightGroupbox("Respawning","heart")
 	toggle(box,"respawn","Auto respawn","Checks every 10 seconds and respawns you if you're dead.")
 	toggle(box,"invisible","Invisible on respawn","Uses the Invisibility skill each time you respawn.") end
@@ -425,22 +509,23 @@ do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Form
 	local state=stats and stats:FindFirstChild("Status") card.state.Text=state and tostring(state.Value) or "" for i,stat in ipairs(STATS) do local read=stat[2]
 	local n=type(read)=="function" and read(p) or type(read)=="string" and tonumber(p:GetAttribute(read)) card.values[i].Text=n and stat[3](n) or "-" end end end end
 --Also runs when something else unloads the library.
-function S.close() if S.dead then return end S.dead,S.auto,S.once,S.stop,S.train=true,false,false,true,false if not Lib.Unloaded then Lib:Unload() end
+function S.close() if S.dead then return end S.dead,S.auto,S.once,S.stop=true,false,false,true S.trainOff() if not Lib.Unloaded then Lib:Unload() end
 	if env.SPTSSouls==S then env.SPTSSouls=nil end end
 Lib:OnUnload(S.close)
---Moving and resizing are saved half a second after they stop.
-local movedAt
-for _,property in ipairs({"Position","Size"}) do Lib:GiveSignal(Window.MainFrame:GetPropertyChangedSignal(property):Connect(function() movedAt=os.clock() end)) end
+--Moving, resizing and sliders are saved half a second after they stop.
+for _,property in ipairs({"Position","Size"}) do Lib:GiveSignal(Window.MainFrame:GetPropertyChangedSignal(property):Connect(function() S.changedAt=os.clock() end)) end
 local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key] then ui[key]:SetValue(S[key]) end end
 	if ui.pattern.Value~=S.pattern then ui.pattern:SetValue(S.pattern) end local buy=BUYS[S.buy] if ui.buy.Value~=buy.name then ui.buy:SetValue(buy.name) end
 	if Window.Footer~=S.status then Window.Footer=S.status Window:SetFooter(S.status) end
 	local shown=Lib.ActiveTab and Lib.ActiveTab.Name if shown and shown~=S.tab then S.tab=shown S.save() end
-	if movedAt and os.clock()-movedAt>0.5 then movedAt=nil local frame=Window.MainFrame local at,size,area=frame.Position,frame.Size,Lib.ScreenGui.AbsoluteSize
+	if S.changedAt and os.clock()-S.changedAt>0.5 then S.changedAt=nil local frame=Window.MainFrame local at,size,area=frame.Position,frame.Size,Lib.ScreenGui.AbsoluteSize
 	S.x,S.y,S.w,S.h=at.X.Scale*area.X+at.X.Offset,at.Y.Scale*area.Y+at.Y.Offset,size.X.Offset,size.Y.Offset S.save() end
 	local orbs,counts=getOrbs(),{} for _,orb in ipairs(orbs) do counts[orb.Name]=(counts[orb.Name] or 0)+1 row(orb.Name) end
 	for name,line in pairs(rows) do setText(line,("%s: %d up, %d got"):format(kindName(name),counts[name] or 0,S.got[name] or 0)) end setText(ui.total,("%d orbs"):format(#orbs))
 	setText(ui.once,S.busy and "Stop and return" or "Collect once")
-	setText(ui.zone,"Zone: "..(S.zone and S.zone.name..(S.zone.safe and " (safe)" or "") or "none")) setText(ui.deaths,("Deaths: %d"):format(S.deaths)) updatePlayers()
+	local active=S.trainFrom~=nil setText(ui.zone,not active and "Not training" or S.zone and ("Zone: %s %s%s"):format(S.zone.kind,S.zone.name,S.zone.safe and "" or " (deadly)") or "On the ground")
+	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
+	setText(ui.move,"Next AFK move: "..(active and S.afk and ("%d min"):format(math.max(math.ceil((S.moveAt-os.clock())/60),0)) or "-")) updatePlayers()
 	trackMerchant() local state=S.note or (S.visit and "Here now" or "Away")
 	if not S.note and buy.id and not buy.owned() and level("Souls")<buy.price() then state=("%s, need %s more Souls"):format(state,short(buy.price()-level("Souls"))) end
 	setText(ui.merchant,state) setText(ui.price,not buy.id and "Only alerts you" or buy.owned() and "You already own this" or "Costs "..short(buy.price()).." Souls") end
@@ -453,17 +538,17 @@ task.spawn(function()
 	--Let a replaced window finish bringing you back first.
 	while previous and not previous.finished do task.wait(0.1) end S.hold=previous and previous.hold local wake,result=0,nil while not S.dead do local job=merchantJob()
 	if not S.auto then wake=0 end if job then S.stop,S.busy=false,true local ok,err=pcall(runMerchant,job) S.busy,S.returning=false,false if not ok then S.tries=3
-	warn("[Merchant] "..tostring(err)) end elseif S.trainFrom and not S.train then S.stop,S.busy=false,true pcall(stopTraining) S.busy,S.returning,S.trainFrom=false,false,nil
+	warn("[Merchant] "..tostring(err)) end elseif S.trainFrom and not training() then S.stop,S.busy=false,true pcall(stopTraining) S.busy,S.returning,S.trainFrom=false,false,nil
 	result=S.status
 	--A special orb appearing cuts the wait between sweeps short.
 	elseif S.once or S.auto and (os.clock()>=wake or findSpecial()) then S.once,S.stop,S.busy=false,false,true local ok,err=pcall(sweep) S.busy,S.returning=false,false
 	if not ok then S.auto=false S.status="Error, see console" warn("[Souls] "..tostring(err)) end result=S.status
-	wake=os.clock()+rng:NextNumber(SWEEP_PAUSE[1],SWEEP_PAUSE[2]) elseif S.train then local ok,err=pcall(trainStep) S.stepped=os.clock() if not ok then
-	S.train,S.status=false,"Error, see console" warn("[Training] "..tostring(err)) end else if result then
+	wake=os.clock()+rng:NextNumber(SWEEP_PAUSE[1],SWEEP_PAUSE[2]) elseif training() then local ok,err=pcall(trainStep) S.stepped=os.clock() if not ok then
+	S.trainOff() S.status="Error, see console" warn("[Training] "..tostring(err)) end else if result then
 	S.status=S.auto and ("%s, next in %ds"):format(result,math.ceil(wake-os.clock())) or result end if S.hold then pcall(holdStep) end task.wait(0.1) end end
 	--Closing the window mid-training must not leave you in a lethal zone.
 	if S.trainFrom then S.stop=false pcall(stopTraining) end S.finished=true end)
 --Every 10 seconds: if you're dead, respawn you.
 task.spawn(function() while not S.dead do local t=os.clock() while os.clock()-t<ALIVE_CHECK and not S.dead do task.wait(0.5) end
-	if not S.dead and S.respawn and not S.train and isDead(lp.Character) then local ok=respawn()
+	if not S.dead and S.respawn and not training() and isDead(lp.Character) then local ok=respawn()
 	print("[Respawn] "..(ok and "You were dead, respawned you" or "Respawn failed, trying again")) end end end)
