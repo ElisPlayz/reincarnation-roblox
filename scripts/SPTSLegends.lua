@@ -1,11 +1,12 @@
 --SPTS: Legends script (GameId 10148882036): orb collector, merchant, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train respawn invisible watch discord server minimized. Choices: pattern buy(index in BUYS) tab x y w h.
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train respawn invisible watch discord server. Choices: pattern buy(index in BUYS) tab x y w h key(shows or hides the window).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
---ADD a switch: S.x default, name in TOGGLES (saves it), button("X",order,pages.Tab,fn), its text in refresh(). ADD a tab: name in TABS, then use pages.Name.
+--ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
+--WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
---RULES: Luau allows 200 locals in the main chunk and about 160 are used, so put new things in S or a do...end block.
+--RULES: Luau allows 200 locals in the main chunk and about 145 are used, so put new things in S or a do...end block.
 -- One loop (last section) does every movement job: merchant > stop training > sweep > train > hold. Don't move the player from anywhere else.
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
 -- Check alive() after anything that waits; call bindCharacter() first. Judge death with isDead, not Health. Buying sends one request, never retried blindly.
@@ -13,10 +14,19 @@
 -- Teleport: under 5000 studs, 0.5s cooldown, lands on the roof if the spot is occupied. Invisibility is a toggle; the character gets the tag "Invisibility".
 -- Orbs: workspace.SoulOrbs. Merchant: workspace.TravelingMerchant, 20 minutes. Zones: workspace.Main.TrainingAreasHitBoxes.BT (also PS, FS), attributes
 -- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer. RS.Modules.Data has the game's tables (FusionData, MerchantItems).
---FILES in the executor's workspace: SPTSSouls_config.json, _webhook.txt (secret, never print it or put it here), _status.txt, _alerts.txt.
+--FILES in the executor's workspace: SPTSSouls_config.json, _webhook.txt (secret, never print it or put it here), _status.txt, _alerts.txt, _Obsidian_<commit>.lua (the library, downloaded once).
 local MAX_HOP=4800 --the skill's limit is 5000 studs
 local SWEEP_PAUSE={15,45} --random wait between auto sweeps, seconds
-local Players=game:GetService("Players") local UserInputService=game:GetService("UserInputService") local lp=Players.LocalPlayer
+--The window library, pinned to one reviewed version (raise UI_COMMIT to update it). Kept in a file so later runs don't download it again.
+--Loaded before anything else: if it can't be, a script that is already running stays as it is.
+local UI_COMMIT="94394938c3130a10dd5932dcf0e261224efc6cd6" local Lib
+do local file="SPTSSouls_Obsidian_"..UI_COMMIT:sub(1,7)..".lua" local problem for attempt=1,4 do local cached=attempt==1 and isfile and isfile(file)
+	local ok,source=pcall(function() if cached then return readfile(file) end return game:HttpGet("https://raw.githubusercontent.com/deividcomsono/Obsidian/"..UI_COMMIT.."/Library.lua") end)
+	local run if ok and type(source)=="string" and #source>1e5 then run,problem=loadstring(source,"=Obsidian") else problem=ok and "unexpected download" or source end if run then
+	local built,result=pcall(run) if built then Lib=result if not cached and writefile then pcall(writefile,file,source) end break end problem=result end if not cached then task.wait(1) end end
+	if not Lib then warn("[Souls] Couldn't load the window library: "..tostring(problem)) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification",
+	{Title="Soul Collector",Text="Couldn't load the window library. Try again.",Duration=10}) end) return end end
+local Players=game:GetService("Players") local lp=Players.LocalPlayer
 local useSkill=game:GetService("ReplicatedStorage").RemoteEvents.UseSkill local rng=Random.new() local env=getgenv() local previous=env.SPTSSouls
 if previous then previous.close() end
 local S={auto=false,once=false,stop=false,busy=false,returning=false, dead=false,finished=false,status="Idle",pattern="Mixed",got={}}
@@ -140,7 +150,7 @@ local function cleanAlerts() if not webhook then return end for _,alert in ipair
 	local ok,code=S.send("DELETE","/messages/"..alert.id) if ok or code==404 then local list=loadAlerts() for i=#list,1,-1 do
 	if list[i].id==alert.id then table.remove(list,i) end end saveAlerts(list) end task.wait(0.5) end end end
 local function discord(title,text,color) if S.discord then task.spawn(function() S.post(title,text,color) end) end end
-local function notify(text) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", {Title="Merchant",Text=text,Duration=15}) end)
+local function notify(text) pcall(function() Lib:Notify({Title="Merchant",Description=text,Time=15}) end)
 	print("[Merchant] "..text) end
 local function findMerchant() local model=workspace:FindFirstChild("TravelingMerchant")
 	local part=model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")) if part then return model,part.Position end end
@@ -312,157 +322,128 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 	end local ok,_,body=S.send("POST","?wait=true",embed) local decoded,message=pcall(function() return HttpService:JSONDecode(body) end)
 	if ok and decoded and message.id then statusId=tostring(message.id) if writefile then writefile(STATUS_FILE,statusId) end end return ok end
 --## saved settings
---What the window shows, saved whenever you press a button or move or resize the window,
+--What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","respawn","invisible","watch","discord","server","minimized"}
-function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=BUYS[S.buy].name,tab=S.tab,x=S.x,y=S.y, w=S.w,h=S.h}
+local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","respawn","invisible","watch","discord","server"}
+S.w,S.h,S.key=720,520,"RightControl"
+function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=BUYS[S.buy].name,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
 	if not ok then warn("[Config] Couldn't save: "..tostring(err)) end end
 --Anything missing or invalid in the file keeps its default.
-local MIN_W,MIN_H=280,200 --smallest window size
-S.w,S.h=300,420
 local function loadConfig() if not (isfile and isfile(CONFIG_FILE)) then return end
 	local ok,config=pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end) if not ok or type(config)~="table" then
 	warn("[Config] Settings file is damaged, using the defaults") return end for _,key in ipairs(TOGGLES) do if type(config[key])=="boolean" then S[key]=config[key] end end
 	if not webhook then S.discord,S.server=false,false end if table.find(PATTERN_ORDER,config.pattern) then S.pattern=config.pattern end for i,buy in ipairs(BUYS) do
 	if buy.name==config.buy then S.buy=i end end S.tab=config.tab
-	--Size and position are kept on screen, in case the game window is smaller now.
-	local screen=workspace.CurrentCamera.ViewportSize if type(config.w)=="number" and type(config.h)=="number" then S.w=math.clamp(config.w,MIN_W,math.max(screen.X,MIN_W))
-	S.h=math.clamp(config.h,MIN_H,math.max(screen.Y,MIN_H)) end if type(config.x)=="number" and type(config.y)=="number" then
-	S.x=math.clamp(config.x,0,math.max(screen.X-S.w,0)) S.y=math.clamp(config.y,0,math.max(screen.Y-100,0)) end end
+	if type(config.key)=="string" and pcall(function() return Enum.KeyCode[config.key] end) then S.key=config.key end
+	--Size and position are kept on screen, in case the game window is smaller now. The library limits the size itself.
+	local screen=workspace.CurrentCamera.ViewportSize if type(config.width)=="number" and type(config.height)=="number" then S.w,S.h=config.width,config.height end
+	if type(config.x)=="number" and type(config.y)=="number" then S.x=math.clamp(config.x,0,math.max(screen.X-S.w,0)) S.y=math.clamp(config.y,0,math.max(screen.Y-100,0)) end end
 loadConfig()
 --## GUI
-local BG,PANEL=Color3.fromRGB(20,21,27),Color3.fromRGB(32,34,43) local TEXT,MUTED=Color3.fromRGB(236,237,242),Color3.fromRGB(150,153,168)
-local ACCENT,DANGER=Color3.fromRGB(62,132,92),Color3.fromRGB(150,62,66)
-local function new(class,props,parent) local o=Instance.new(class) for k,v in pairs(props) do o[k]=v end o.Parent=parent return o end
-local function corner(parent,r) new("UICorner",{CornerRadius=UDim.new(0,r)},parent) end
-local function label(props,parent) local base={BackgroundTransparency=1,Font=Enum.Font.Gotham,TextSize=13, TextColor3=TEXT,TextXAlignment=Enum.TextXAlignment.Left,
-	TextTruncate=Enum.TextTruncate.AtEnd} for k,v in pairs(props) do base[k]=v end return new("TextLabel",base,parent) end
-local function button(name,order,parent,onClick) local b=new("TextButton",{Name=name,LayoutOrder=order,Size=UDim2.new(1,0,0,30),
-	BackgroundColor3=PANEL,BorderSizePixel=0,Font=Enum.Font.GothamMedium, TextSize=13,TextColor3=TEXT,Text=name},parent) corner(b,6)
-	b.Activated:Connect(function() onClick() S.save() end) return b end
-local gui=new("ScreenGui",{Name="SPTSSouls",ResetOnSpawn=false,DisplayOrder=50}, gethui and gethui() or game:GetService("CoreGui"))
-local win=new("Frame",{Name="Window",Position=UDim2.fromOffset(S.x or 20,S.y or 200), BackgroundColor3=BG,BorderSizePixel=0,Active=true},gui)
-corner(win,8)
-local bar=new("Frame",{Name="Bar",Size=UDim2.new(1,0,0,34), BackgroundTransparency=1,Active=true},win)
-label({Position=UDim2.fromOffset(12,0),Size=UDim2.new(1,-80,1,0), Font=Enum.Font.GothamBold,TextSize=14,Text="Soul Collector"},bar)
-local function barButton(name,text,offset,onClick) local b=new("TextButton",{Name=name,Position=UDim2.new(1,offset,0,3),
-	Size=UDim2.fromOffset(28,28),BackgroundTransparency=1,Font=Enum.Font.GothamBold, TextSize=14,TextColor3=MUTED,Text=text},bar) b.Activated:Connect(onClick) end
-local body=new("Frame",{Name="Body",Position=UDim2.fromOffset(0,34), Size=UDim2.new(1,0,1,-34),BackgroundTransparency=1},win)
-new("UIPadding",{PaddingLeft=UDim.new(0,12),PaddingRight=UDim.new(0,12), PaddingBottom=UDim.new(0,12)},body)
-new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)},body)
---One page per tab; the status line under the tabs shows on all of them.
-local TABS={"Training","Orbs","Players","Discord"} local pages,tabButtons={},{} local tabRow=new("Frame",{Name="Tabs",LayoutOrder=1,Size=UDim2.new(1,0,0,28),
-	BackgroundTransparency=1},body)
-local function showTab(name) S.tab=name for _,tab in ipairs(TABS) do pages[tab].Visible=tab==name tabButtons[tab].BackgroundColor3=tab==name and ACCENT or PANEL
-	tabButtons[tab].TextColor3=tab==name and TEXT or MUTED end end
-for i,name in ipairs(TABS) do local b=button(name,i,tabRow,function() showTab(name) end) b.Position=UDim2.new((i-1)/#TABS,(i-1)*2,0,0) b.Size=UDim2.new(1/#TABS,-4,1,0)
-	tabButtons[name]=b
-	--Takes the height left under the tabs and status line, and scrolls if it needs more.
-	pages[name]=new("ScrollingFrame",{Name=name,LayoutOrder=3,Size=UDim2.new(1,0,1,-60), BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),
-	AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y, ScrollBarThickness=5,ScrollBarImageColor3=MUTED,
-	VerticalScrollBarInset=Enum.ScrollBarInset.ScrollBar},body) new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)},pages[name]) end
-showTab(table.find(TABS,S.tab) and S.tab or TABS[1])
-local totalLabel=label({Name="Total",LayoutOrder=1,Size=UDim2.new(1,0,0,18), TextColor3=MUTED},pages.Orbs)
-local kinds=new("Frame",{Name="Kinds",LayoutOrder=2,Size=UDim2.new(1,0,0,0), AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1},pages.Orbs)
-new("UIListLayout",{SortOrder=Enum.SortOrder.Name,Padding=UDim.new(0,4)},kinds)
+--Made with Obsidian (docs.mspaint.cc/obsidian). S is the truth: elements write to S when used, and refresh() copies S back to them.
+local Window=Lib:CreateWindow({Title="Soul Collector",Footer=S.status,Icon="gem",Size=UDim2.fromOffset(S.w,S.h),Center=S.x==nil,
+	Position=UDim2.fromOffset(S.x or 6,S.y or 6),ToggleKeybind=Enum.KeyCode.RightControl,ShowCustomCursor=false,NotifySide="Right"})
+S.lib,S.window=Lib,Window
+local tab,ui={},{}
+tab.Training=Window:AddTab("Training","dumbbell")
+tab.Orbs=Window:AddTab("Orbs","gem")
+S.playersPage,tab.Players=Window:AddCustomTab("Players","users")
+tab.Discord=Window:AddTab("Discord","bell")
+tab.Settings=Window:AddTab("Settings","settings")
+if tab[S.tab] then tab[S.tab]:Show() end
+--A switch for S[key]. extra: more options for the library.
+local function toggle(box,key,text,tip,extra) local info={Text=text,Tooltip=tip,Default=S[key],Callback=function(on) if S[key]==on then return end S[key]=on
+	if key=="auto" and not on and S.busy then S.stop=true end S.save() end} for k,v in pairs(extra or {}) do info[k]=v end ui[key]=box:AddToggle(key,info) end
+local function setText(label,text) if label.Text~=text then label:SetText(text) end end
+do local box=tab.Training:AddLeftGroupbox("Death training","skull")
+	toggle(box,"train","Death training","Trains Body Toughness in the fastest zone for you, dying and coming back. Turning it off brings you back.")
+	ui.zone=box:AddLabel("Zone: none") ui.deaths=box:AddLabel("Deaths: 0")
+	box=tab.Training:AddRightGroupbox("Respawning","heart")
+	toggle(box,"respawn","Auto respawn","Checks every 10 seconds and respawns you if you're dead.")
+	toggle(box,"invisible","Invisible on respawn","Uses the Invisibility skill each time you respawn.") end
+do local box=tab.Orbs:AddLeftGroupbox("Collecting","magnet")
+	toggle(box,"auto","Auto collect","Collects every orb, waits 15 to 45 seconds, then goes again.")
+	ui.pattern=box:AddDropdown("pattern",{Text="Pattern",Values=table.clone(PATTERN_ORDER),Default=S.pattern,Tooltip="The order orbs are taken in, and the wait after each one.",
+	FormatValue=function(name) local info=PATTERNS[name] return ("%s (%s)"):format(name,info and info.label or "timers vary") end,
+	Callback=function(name) if not name or S.pattern==name then return end S.pattern=name S.save() end})
+	ui.once=box:AddButton({Text="Collect once",Func=function() if S.busy then S.auto,S.stop=false,true S.save() else S.once=true end end})
+	ui.orbs=tab.Orbs:AddLeftGroupbox("On the map","map") ui.total=ui.orbs:AddLabel("")
+	box=tab.Orbs:AddRightGroupbox("Merchant","store") ui.merchant=box:AddLabel("Away",true)
+	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys the item below, once per visit.")
+	local names={} for i,buy in ipairs(BUYS) do names[i]=buy.name end
+	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=names,Default=BUYS[S.buy].name,Tooltip="Bought by itself when the merchant is here and you have enough Souls.",
+	Callback=function(name) local i=table.find(names,name) if not i or S.buy==i then return end S.buy=i S.save() end}) ui.price=box:AddLabel("",true) end
+do local box=tab.Discord:AddLeftGroupbox("Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
+	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
+	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
+	if not webhook then box:AddLabel("Put your webhook link in "..WEBHOOK_FILE.." in the executor's workspace folder, then run the script again.",true) end end
+do local box=tab.Settings:AddLeftGroupbox("Window","settings")
+	box:AddLabel("Show or hide"):AddKeyPicker("MenuKeybind",{Default=S.key,NoUI=true,Text="Show or hide the window"}) local picker=Lib.Options.MenuKeybind
+	Lib.ToggleKeybind=picker picker:OnChanged(function() if S.key~=picker.Value then S.key=picker.Value S.save() end end)
+	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and brings you back. Click twice.",Func=function() S.close() end}) end
+--One line per kind of orb, added when that kind is first seen.
 local rows={}
-local function row(name,color) if not rows[name] then local f=new("Frame",{Name=name,Size=UDim2.new(1,0,0,28), BackgroundColor3=PANEL,BorderSizePixel=0},kinds)
-	corner(f,6) local dot=new("Frame",{AnchorPoint=Vector2.new(0,0.5),Position=UDim2.new(0,9,0.5,0), Size=UDim2.fromOffset(10,10),BackgroundColor3=color,BorderSizePixel=0},f)
-	corner(dot,5) label({Position=UDim2.fromOffset(27,0),Size=UDim2.new(0.5,-27,1,0), Text=kindName(name)},f) rows[name]=label({Name="Count",Position=UDim2.fromScale(0.5,0),
-	Size=UDim2.new(0.5,-9,1,0),TextXAlignment=Enum.TextXAlignment.Right},f) end return rows[name] end
-row("SoulOrb",Color3.fromRGB(255,255,255))
-row("RareSoulOrb",Color3.fromRGB(255,200,0))
-local statusLabel=label({Name="Status",LayoutOrder=2,Size=UDim2.new(1,0,0,20), TextColor3=MUTED},body)
-local patternButton=button("Pattern",4,pages.Orbs,function() local i=table.find(PATTERN_ORDER,S.pattern) S.pattern=PATTERN_ORDER[i%#PATTERN_ORDER+1] end)
-local autoButton=button("Auto",5,pages.Orbs,function() S.auto=not S.auto if not S.auto and S.busy then S.stop=true end end)
-local onceButton=button("Once",6,pages.Orbs,function() if S.busy then S.auto,S.stop=false,true else S.once=true end end)
-local trainButton=button("Train",1,pages.Training,function() S.train=not S.train end)
-local respawnButton=button("Respawn",2,pages.Training,function() S.respawn=not S.respawn end)
-local invisibleButton=button("Invisible",3,pages.Training,function() S.invisible=not S.invisible end)
-local merchantRow=new("Frame",{Name="Merchant",LayoutOrder=7,Size=UDim2.new(1,0,0,28), BackgroundTransparency=1},pages.Orbs)
-label({Size=UDim2.new(0.3,0,1,0),Font=Enum.Font.GothamBold,Text="Merchant"},merchantRow)
-local merchantLabel=label({Name="State",Position=UDim2.fromScale(0.3,0), Size=UDim2.new(0.7,0,1,0),TextXAlignment=Enum.TextXAlignment.Right},merchantRow)
-local watchButton=button("Watch",8,pages.Orbs,function() S.watch=not S.watch end)
-local buyButton=button("Buy",9,pages.Orbs,function() S.buy=S.buy%#BUYS+1 end)
-local discordButton=button("Discord",1,pages.Discord,function() S.discord=webhook~=nil and not S.discord end)
-local serverButton=button("Server",2,pages.Discord,function() S.server=webhook~=nil and not S.server end)
+local function row(name) rows[name]=rows[name] or ui.orbs:AddLabel("",true) return rows[name] end
+row("SoulOrb")
+row("RareSoulOrb")
 --Every player's stats as a card, strongest first. A wider window fits more columns.
 local updatePlayers
-do local CELL_W,CELL_H,TOP=135,18,30 local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
+do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
+	local function new(class,props,parent) local o=Instance.new(class) for k,v in pairs(props) do o[k]=v end o.Parent=parent return o end
+	local function label(props,parent) local base={BackgroundTransparency=1,FontFace=scheme.Font,TextSize=13,TextColor3=scheme.FontColor,TextXAlignment=Enum.TextXAlignment.Left,
+	TextTruncate=Enum.TextTruncate.AtEnd} for k,v in pairs(props) do base[k]=v end return new("TextLabel",base,parent) end
 	--The game's own number format, e.g. 5.589Uvg.
 	local function big(n) local ok,text=pcall(function() return Format:abbreviateNumber(n) end)
 	return okFormat and ok and tostring(text) or n<1e15 and short(n) or ("%.2e"):format(n) end local function plain(n) return tostring(math.floor(n)) end local STATS={
-	{"Total","TotalPower",big},{"Body","BodyToughness",big}, {"Fist","FistStrength",big},{"Psychic","PsychicPower",big},
-	{"Speed","MovementSpeed",big},{"Jump","JumpForce",big}, {"Souls","Souls",big},{"Soul stage","SoulStage",plain}, {"Tokens","Tokens",big},{"Tokens/min","TPM",big},
+	{"Total","TotalPower",big},{"Body","BodyToughness",big},{"Fist","FistStrength",big},{"Psychic","PsychicPower",big},
+	{"Speed","MovementSpeed",big},{"Jump","JumpForce",big},{"Souls","Souls",big},{"Soul stage","SoulStage",plain},{"Tokens","Tokens",big},{"Tokens/min","TPM",big},
 	{"Rank","Rank",plain},{"Fusion","FusionTier",function(n) local tier=okFusion and FusionData[n] return tier and tier.Name and tostring(tier.Name) or plain(n) end},
-	{"Kills",function(p) return (p:GetAttribute("HeroKills") or 0)+(p:GetAttribute("VillainKills") or 0) +(p:GetAttribute("InnocentKills") or 0)
-	end,plain},{"Survived","SurviveTime",duration}, {"Played","Playtime",duration}, } local page,cards,columns=pages.Players,{},0 local function arrange(card)
+	{"Kills",function(p) return (p:GetAttribute("HeroKills") or 0)+(p:GetAttribute("VillainKills") or 0)+(p:GetAttribute("InnocentKills") or 0)
+	end,plain},{"Survived","SurviveTime",duration},{"Played","Playtime",duration},}
+	local page=new("ScrollingFrame",{Name="Cards",Position=UDim2.fromOffset(6,6),Size=UDim2.new(1,-12,1,-12),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),
+	AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=4,ScrollBarImageColor3=scheme.OutlineColor,
+	VerticalScrollBarInset=Enum.ScrollBarInset.ScrollBar},S.playersPage) new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)},page)
+	--Room for the card outlines, which would be cut off at the edge.
+	new("UIPadding",{PaddingTop=UDim.new(0,1),PaddingBottom=UDim.new(0,1),PaddingLeft=UDim.new(0,1),PaddingRight=UDim.new(0,3)},page)
+	local cards,columns={},0 local function arrange(card)
 	for i,cell in ipairs(card.cells) do cell.Position=UDim2.new((i-1)%columns/columns,0,0,TOP+math.floor((i-1)/columns)*CELL_H) cell.Size=UDim2.new(1/columns,-10,0,CELL_H)
-	end card.frame.Size=UDim2.new(1,0,0,TOP+math.ceil(#STATS/columns)*CELL_H+8) end local function reflow() local fit=math.max(1,math.floor((page.AbsoluteSize.X-10)/CELL_W))
+	end card.frame.Size=UDim2.new(1,0,0,TOP+math.ceil(#STATS/columns)*CELL_H+8) end local function reflow() local fit=math.max(1,math.floor((page.AbsoluteSize.X-18)/CELL_W))
 	if fit==columns then return end columns=fit for _,card in pairs(cards) do arrange(card) end end page:GetPropertyChangedSignal("AbsoluteSize"):Connect(reflow) reflow()
-	local function addCard(p) local card={cells={},values={}} card.frame=new("Frame",{Name=p.Name,BackgroundColor3=PANEL,BorderSizePixel=0},page) corner(card.frame,6)
-	label({Position=UDim2.fromOffset(10,5),Size=UDim2.new(1,-110,0,20), Font=Enum.Font.GothamBold,Text=(p.DisplayName==p.Name and p.Name or p.DisplayName.." @"..p.Name)
-	..(p==lp and " (you)" or "")},card.frame) card.state=label({Position=UDim2.new(1,-100,0,5),Size=UDim2.fromOffset(90,20),
-	TextColor3=MUTED,TextXAlignment=Enum.TextXAlignment.Right},card.frame) local grid=new("Frame",{Name="Stats",Position=UDim2.fromOffset(10,0),
+	local function addCard(p) local card={cells={},values={}} card.frame=new("Frame",{Name=p.Name,BackgroundColor3=scheme.BackgroundColor,BorderSizePixel=0},page)
+	new("UICorner",{CornerRadius=UDim.new(0,Lib.CornerRadius)},card.frame) new("UIStroke",{Color=p==lp and scheme.AccentColor or scheme.OutlineColor},card.frame)
+	label({Position=UDim2.fromOffset(10,5),Size=UDim2.new(1,-120,0,20),TextSize=14,Text=(p.DisplayName==p.Name and p.Name or p.DisplayName.." @"..p.Name)
+	..(p==lp and " (you)" or "")},card.frame) card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
+	TextTransparency=0.4,TextXAlignment=Enum.TextXAlignment.Right},card.frame) local grid=new("Frame",{Name="Stats",Position=UDim2.fromOffset(10,0),
 	Size=UDim2.new(1,-10,1,0),BackgroundTransparency=1},card.frame) for i,stat in ipairs(STATS) do local cell=new("Frame",{Name=stat[1],BackgroundTransparency=1},grid)
-	label({Size=UDim2.fromScale(0.5,1),TextSize=12,TextColor3=MUTED,Text=stat[1]},cell) card.cells[i]=cell
-	card.values[i]=label({Position=UDim2.fromScale(0.5,0),Size=UDim2.fromScale(0.5,1), TextSize=12,TextXAlignment=Enum.TextXAlignment.Right},cell) end arrange(card)
+	label({Size=UDim2.fromScale(0.5,1),TextTransparency=0.4,Text=stat[1]},cell) card.cells[i]=cell
+	card.values[i]=label({Position=UDim2.fromScale(0.5,0),Size=UDim2.fromScale(0.5,1),TextXAlignment=Enum.TextXAlignment.Right},cell) end arrange(card)
 	return card end local updatedAt=-math.huge function updatePlayers() for p,card in pairs(cards) do if p.Parent~=Players then card.frame:Destroy() cards[p]=nil end end
-	if S.minimized or S.tab~="Players" or os.clock()-updatedAt<0.5 then return end updatedAt=os.clock() local list=Players:GetPlayers() table.sort(list,function(a,b)
+	if not Lib.Toggled or S.tab~="Players" or os.clock()-updatedAt<0.5 then return end updatedAt=os.clock() local list=Players:GetPlayers() table.sort(list,function(a,b)
 	local x,y=tonumber(a:GetAttribute("TotalPower")) or 0,tonumber(b:GetAttribute("TotalPower")) or 0 if x~=y then return x>y end return a.Name<b.Name end)
 	for order,p in ipairs(list) do local card=cards[p] or addCard(p) cards[p]=card card.frame.LayoutOrder=order local stats=p:FindFirstChild("leaderstats")
 	local state=stats and stats:FindFirstChild("Status") card.state.Text=state and tostring(state.Value) or "" for i,stat in ipairs(STATS) do local read=stat[2]
 	local n=type(read)=="function" and read(p) or type(read)=="string" and tonumber(p:GetAttribute(read)) card.values[i].Text=n and stat[3](n) or "-" end end end end
---Drag the right edge, the bottom edge or the corner to resize.
-local handles={}
-for name,h in pairs({ Right={UDim2.new(1,-5,0,34),UDim2.new(0,8,1,-34),1,0}, Bottom={UDim2.new(0,0,1,-5),UDim2.new(1,0,0,8),0,1},
-	Corner={UDim2.new(1,-16,1,-16),UDim2.fromOffset(20,20),1,1}, }) do local corners=name=="Corner"
-	handles[name]=new("TextLabel",{Name="Resize"..name,Position=h[1],Size=h[2],Active=true, BackgroundTransparency=1,ZIndex=corners and 11 or 10,Text=""},win) if corners then
-	--Three short lines showing where to grab.
-	for i=1,3 do new("Frame",{AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(12-i*1.5,12-i*1.5), Size=UDim2.fromOffset(i*4,1),Rotation=-45,BackgroundColor3=MUTED,
-	BorderSizePixel=0,ZIndex=11},handles[name]) end end end
-local function applySize() win.Size=UDim2.fromOffset(S.w,S.minimized and 34 or S.h) body.Visible=not S.minimized
-	for _,handle in pairs(handles) do handle.Visible=not S.minimized end end
-applySize()
-barButton("Minimize","-",-62,function() S.minimized=not S.minimized applySize() S.save() end)
-local dragConnections={}
-function S.close() S.dead,S.auto,S.once,S.stop,S.train=true,false,false,true,false for _,c in ipairs(dragConnections) do c:Disconnect() end gui:Destroy()
+--Also runs when something else unloads the library.
+function S.close() if S.dead then return end S.dead,S.auto,S.once,S.stop,S.train=true,false,false,true,false if not Lib.Unloaded then Lib:Unload() end
 	if env.SPTSSouls==S then env.SPTSSouls=nil end end
-barButton("Close","X",-32,S.close)
---Moving the window (sx = sy = 0) and resizing it share one drag.
-local drag
-local function dragFrom(object,sx,sy) object.InputBegan:Connect(function(input)
-	if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-	drag={from=input.Position,pos=win.Position,w=S.w,h=S.h,sx=sx,sy=sy} end end) end
-dragFrom(bar,0,0)
-dragFrom(handles.Right,1,0)
-dragFrom(handles.Bottom,0,1)
-dragFrom(handles.Corner,1,1)
-local function endDrag() if not drag then return end drag=nil S.x,S.y=win.Position.X.Offset,win.Position.Y.Offset S.save() end
-dragConnections[1]=UserInputService.InputChanged:Connect(function(input)
-	--Letting go outside the game sends no release, so check the button itself.
-	if drag and input.UserInputType==Enum.UserInputType.MouseMovement and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then endDrag() end
-	if drag and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then local d=input.Position-drag.from
-	if drag.sx+drag.sy==0 then win.Position=drag.pos+UDim2.fromOffset(d.X,d.Y) else local screen=workspace.CurrentCamera.ViewportSize
-	S.w=math.clamp(drag.w+d.X*drag.sx,MIN_W,math.max(screen.X,MIN_W)) S.h=math.clamp(drag.h+d.Y*drag.sy,MIN_H,math.max(screen.Y,MIN_H)) applySize() end end end)
-dragConnections[2]=UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then endDrag() end end)
-local function refresh() local orbs,counts=getOrbs(),{} for _,orb in ipairs(orbs) do counts[orb.Name]=(counts[orb.Name] or 0)+1 row(orb.Name,orb.Color) end
-	for name,count in pairs(rows) do count.Text=("%d up | %d got"):format(counts[name] or 0,S.got[name] or 0) end totalLabel.Text=("%d orbs on the map"):format(#orbs)
-	statusLabel.Text=S.status local info=PATTERNS[S.pattern] patternButton.Text=("Pattern: %s (%s)"):format(S.pattern,info and info.label or "timers vary")
-	autoButton.Text="Auto collect: "..(S.auto and "ON" or "OFF") autoButton.BackgroundColor3=S.auto and ACCENT or PANEL
-	onceButton.Text=S.busy and "Stop and return" or "Collect once" onceButton.BackgroundColor3=S.busy and DANGER or PANEL
-	trainButton.Text="Death training: "..(S.train and "ON" or "OFF") trainButton.BackgroundColor3=S.train and ACCENT or PANEL
-	respawnButton.Text="Auto respawn: "..(S.respawn and "ON" or "OFF") respawnButton.BackgroundColor3=S.respawn and ACCENT or PANEL
-	invisibleButton.Text="Invisible on respawn: "..(S.invisible and "ON" or "OFF") invisibleButton.BackgroundColor3=S.invisible and ACCENT or PANEL updatePlayers()
-	trackMerchant() local buy=BUYS[S.buy] local state=S.note or (S.visit and "Here now" or "Away")
-	if not S.note and buy.id and not buy.owned() and level("Souls")<buy.price() then state=("%s, need %s more"):format(state,short(buy.price()-level("Souls"))) end
-	merchantLabel.Text=state merchantLabel.TextColor3=S.visit and TEXT or MUTED watchButton.Text="Watch merchant: "..(S.watch and "ON" or "OFF")
-	watchButton.BackgroundColor3=S.watch and ACCENT or PANEL serverButton.Text="Server monitor: "..(not webhook and "no webhook" or S.server and "ON" or "OFF")
-	serverButton.BackgroundColor3=S.server and ACCENT or PANEL discordButton.Text="Merchant to Discord: "..(not webhook and "no webhook" or S.discord and "ON" or "OFF")
-	discordButton.BackgroundColor3=S.discord and ACCENT or PANEL buyButton.Text="Buy: "..buy.name
-	..(buy.id and (buy.owned() and " (owned)" or " ("..short(buy.price())..")") or "") end
+Lib:OnUnload(S.close)
+--Moving and resizing are saved half a second after they stop.
+local movedAt
+for _,property in ipairs({"Position","Size"}) do Lib:GiveSignal(Window.MainFrame:GetPropertyChangedSignal(property):Connect(function() movedAt=os.clock() end)) end
+local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key] then ui[key]:SetValue(S[key]) end end
+	if ui.pattern.Value~=S.pattern then ui.pattern:SetValue(S.pattern) end local buy=BUYS[S.buy] if ui.buy.Value~=buy.name then ui.buy:SetValue(buy.name) end
+	if Window.Footer~=S.status then Window.Footer=S.status Window:SetFooter(S.status) end
+	local shown=Lib.ActiveTab and Lib.ActiveTab.Name if shown and shown~=S.tab then S.tab=shown S.save() end
+	if movedAt and os.clock()-movedAt>0.5 then movedAt=nil local frame=Window.MainFrame local at,size,area=frame.Position,frame.Size,Lib.ScreenGui.AbsoluteSize
+	S.x,S.y,S.w,S.h=at.X.Scale*area.X+at.X.Offset,at.Y.Scale*area.Y+at.Y.Offset,size.X.Offset,size.Y.Offset S.save() end
+	local orbs,counts=getOrbs(),{} for _,orb in ipairs(orbs) do counts[orb.Name]=(counts[orb.Name] or 0)+1 row(orb.Name) end
+	for name,line in pairs(rows) do setText(line,("%s: %d up, %d got"):format(kindName(name),counts[name] or 0,S.got[name] or 0)) end setText(ui.total,("%d orbs"):format(#orbs))
+	setText(ui.once,S.busy and "Stop and return" or "Collect once")
+	setText(ui.zone,"Zone: "..(S.zone and S.zone.name..(S.zone.safe and " (safe)" or "") or "none")) setText(ui.deaths,("Deaths: %d"):format(S.deaths)) updatePlayers()
+	trackMerchant() local state=S.note or (S.visit and "Here now" or "Away")
+	if not S.note and buy.id and not buy.owned() and level("Souls")<buy.price() then state=("%s, need %s more Souls"):format(state,short(buy.price()-level("Souls"))) end
+	setText(ui.merchant,state) setText(ui.price,not buy.id and "Only alerts you" or buy.owned() and "You already own this" or "Costs "..short(buy.price()).." Souls") end
 --## loops
 task.spawn(function() local lastStatus,failed=-math.huge,false while not S.dead do local ok,err=pcall(function() checkFlags() if os.clock()-lastStatus>=STATUS_EVERY then
 	lastStatus=os.clock() if S.server then S.statusOk=updateStatus() end cleanAlerts() end end) if not ok and not failed then failed=true
