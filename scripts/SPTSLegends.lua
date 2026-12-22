@@ -1,12 +1,12 @@
 --SPTS: Legends script (GameId 10148882036): orb collector, merchant, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch discord server. Choices: pattern buy(index in BUYS) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
---RULES: Luau allows 200 locals in the main chunk and about 130 are used, so put new things in S or a do...end block.
+--RULES: Luau allows 200 locals in the main chunk and about 110 are used, so put new things in S or a do...end block.
 -- One loop (last section) does every movement job: merchant > stop training > sweep > train > hold. Don't move the player from anywhere else.
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
 -- hop also waits while S.seenAt(where you are or where you're going), so it can take long. S.pausedAt is the last time it waited.
@@ -139,13 +139,43 @@ local Remotes=game:GetService("ReplicatedStorage").RemoteEvents
 local function level(attribute) return lp:GetAttribute(attribute) or 0 end
 local function short(n) for _,unit in ipairs({{1e12,"T"},{1e9,"B"},{1e6,"M"},{1e3,"K"}}) do
 	if n>=unit[1] then return (("%.1f"):format(n/unit[1]):gsub("%.0$",""))..unit[2] end end return tostring(math.floor(n)) end
---price is the most it may cost; the live shop price is checked against it.
-local BUYS={ {name="Soul Stage IV",id="SoulStage4",attribute="SoulStage", price=function() return 1e7 end, owned=function() return level("SoulStage")>=4 end},
-	{name="Soul Gain +1",id="MerchantSoulFlatBuff",attribute="MerchantSoulFlatLevel", price=function() return 10*10^level("MerchantSoulFlatLevel") end,
-	owned=function() return false end}, {name="Soul Gain buff",id="MerchantSoulBuff",attribute="MerchantSoulMultiplierLevel",
-	price=function() return 250000*10^level("MerchantSoulMultiplierLevel") end, owned=function() return level("MerchantSoulMultiplierLevel")>=5 end},
-	{name="Nothing (alert only)"}, }
-S.watch,S.buy,S.note=true,1,nil
+--What the shop sells comes from the game's own table (RS.Modules.Data.MerchantItems), so new items, prices and levels show up by themselves.
+--Item fields: id name type cost, stage (type soul_stage), levelStat baseCost costMultiplier maxLevel (levels), stat multiplier (type buff).
+--S.buy: "stage"(the next Soul Stage) "cheapest"(the cheapest upgrade) "nothing"(only alert) or an item's id.
+S.watch,S.buy,S.note,S.notSold=true,"stage",nil,{} --notSold: ids "cheapest" passes over this visit
+local shopItem,itemPrice,itemAttribute,itemName,itemRepeats,merchantItem,buyChoices,buyLabel
+do local SHOP,known,bought={},{},{} --bought: single items bought this session, in case the game doesn't show that you own them
+function S.learnShop(list) if type(list)~="table" then return end for _,item in pairs(list) do if type(item)=="table" and type(item.id)=="string" and not known[item.id] then
+	known[item.id]=item SHOP[#SHOP+1]=item end end end
+local ok,data=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.MerchantItems) end) if ok and type(data)=="table" then S.learnShop(data.Shop) end
+--The shop itself can add items the table doesn't have.
+Lib:GiveSignal(Remotes.MerchantShopData.OnClientEvent:Connect(function(list) pcall(S.learnShop,list) end))
+function itemAttribute(item) return item.levelStat or item.type=="soul_stage" and "SoulStage" or item.stat end
+function itemRepeats(item) return item.type=="soul_stage" or item.levelStat~=nil end
+local function count(attribute) return tonumber(level(attribute)) or 0 end
+local function owned(item) if bought[item.id] then return true end if item.type=="soul_stage" then return count("SoulStage")>=(tonumber(item.stage) or 0) end
+	if item.levelStat then return tonumber(item.maxLevel)~=nil and count(item.levelStat)>=tonumber(item.maxLevel) end
+	return item.stat~=nil and tonumber(item.multiplier)~=nil and count(item.stat)>=tonumber(item.multiplier) end
+--The most it may cost right now. The live shop price is checked against it.
+function itemPrice(item) local base,growth=tonumber(item.baseCost),tonumber(item.costMultiplier) if item.levelStat and base and growth then
+	return base*growth^count(item.levelStat) end return tonumber(item.cost) or math.huge end
+function itemName(item) local name=tostring(item.name or item.id) return item.levelStat and ("%s, level %d"):format(name,count(item.levelStat)+1) or name end
+local function nextStage() local best for _,item in ipairs(SHOP) do if item.type=="soul_stage" and not owned(item) and (not best or item.stage<best.stage) then best=item end end return best end
+--The item to buy now, or nil and why not. Soul Stages have to be bought in order.
+function shopItem(choice) if choice=="nothing" then return nil,"Only alerts you" end local stage=nextStage()
+	if choice=="stage" then return stage,not stage and (#SHOP>0 and "You have every Soul Stage" or "The shop's list didn't load") or nil end if choice=="cheapest" then local best=stage and not S.notSold[stage.id] and stage or nil
+	for _,item in ipairs(SHOP) do if (item.levelStat or item.type=="buff") and not owned(item) and not S.notSold[item.id] and (not best or itemPrice(item)<itemPrice(best)) then best=item end end
+	return best,not best and "Nothing left to buy" or nil end local item=known[choice] if not item then return nil,"Not sold anymore" end
+	if owned(item) then return nil,item.levelStat and "Already at the highest level" or "You already own this" end return item end
+--The same, but only if you can afford it.
+function merchantItem() local item=shopItem(S.buy) return item and level("Souls")>=itemPrice(item) and item or nil end
+function S.gotItem(item) if not itemRepeats(item) then bought[item.id]=true end end
+--Dropdown entries. Soul Stages are one entry, the rest are listed by id.
+function buyChoices() local list={"stage","cheapest"} for _,item in ipairs(SHOP) do if item.type~="soul_stage" then list[#list+1]=item.id end end list[#list+1]="nothing" return list end
+function buyLabel(choice,brief) if choice=="nothing" then return "Nothing (alert only)" end local item=shopItem(choice)
+	local label=choice=="stage" and "Next Soul Stage" or choice=="cheapest" and "Cheapest upgrade" or known[choice] and tostring(known[choice].name or choice) or choice
+	return brief and label or label..(item and " - "..short(itemPrice(item)) or " (done)") end
+end
 S.visit,S.tries,S.retryAt=nil,0,0
 function S.sendBuy(id) Remotes.BuyMerchantItem:FireServer(id) end
 --Discord alerts. The webhook URL lives in its own file so this script is safe to share.
@@ -178,17 +208,16 @@ local function findMerchant() local model=workspace:FindFirstChild("TravelingMer
 	local part=model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")) if part then return model,part.Position end end
 --Announces each new visit or move, and resets the attempts for it.
 local function trackMerchant() local model,pos=findMerchant() if not model then S.visit=nil elseif not S.visit or (S.visit-pos).Magnitude>50 then
-	S.visit,S.tries,S.retryAt,S.note=pos,0,0,nil S.visitAt=os.time() if S.watch then local place=("%d, %d, %d"):format(pos.X,pos.Y,pos.Z) notify("Here at "..place)
-	local buy,plan=BUYS[S.buy],"Not buying anything (alert only)." if buy.id and buy.owned() then plan="You already own "..buy.name.."."
-	elseif buy.id and level("Souls")<buy.price() then plan=("Need %s more Souls for %s."):format(short(buy.price()-level("Souls")),buy.name) elseif buy.id then
-	plan=("Buying %s for up to %s Souls."):format(buy.name,short(buy.price())) end
+	S.visit,S.tries,S.retryAt,S.note,S.notSold=pos,0,0,nil,{} S.visitAt=os.time() if S.watch then local place=("%d, %d, %d"):format(pos.X,pos.Y,pos.Z) notify("Here at "..place)
+	local item,why=shopItem(S.buy) local plan=why and why.."." or level("Souls")<itemPrice(item)
+	and ("Need %s more Souls for %s."):format(short(itemPrice(item)-level("Souls")),itemName(item)) or ("Buying %s for up to %s Souls."):format(itemName(item),short(itemPrice(item)))
 	--Visits last 20 minutes, so this is the latest it can leave.
 	discord("The merchant is here",("**Location:** %s\n**Gone by:** <t:%d:t> at the latest\n**Souls:** %s\n%s")
 	:format(place,os.time()+1200,short(level("Souls")),plan),0xF1C40F) end end end
 --The purchase to make right now, if there is one.
-local function merchantJob() if not S.watch or S.dead or not S.visit or S.tries>=3 or os.clock()<S.retryAt then return end local buy=BUYS[S.buy]
-	if not buy.id or buy.owned() or level("Souls")<buy.price() then return end local model,pos=findMerchant()
-	if not model or S.seenAt(pos) or alive() and S.seenAt(root.Position) then return end return buy end
+local function merchantJob() if not S.watch or S.dead or not S.visit or S.tries>=3 or os.clock()<S.retryAt then return end local item=merchantItem()
+	if not item then return end local model,pos=findMerchant()
+	if not model or S.seenAt(pos) or alive() and S.seenAt(root.Position) then return end return item end
 local function openShop(model) local items local connection=Remotes.MerchantShopData.OnClientEvent:Connect(function(list) items=list end)
 	local function waitForItems(seconds) local t=os.clock() while not items and not S.stop and os.clock()-t<seconds do task.wait() end end
 	local prompt=model:FindFirstChildWhichIsA("ProximityPrompt",true) if prompt and fireproximityprompt then fireproximityprompt(prompt) waitForItems(2) end
@@ -206,20 +235,24 @@ local function reachMerchant(model,pos) travel(pos+Vector3.new(0,60,0),120) loca
 	if S.stop or not alive() then return false end hop(spots[i].pos) task.wait(0.2) if alive() and dist(spots[i].pos)<=6 then return true end end
 	--The shop itself only closes beyond 40 studs, so nearby is still worth trying.
 	return alive() and dist(pos)<=35 end
-local function buyFrom(buy) local model,pos=findMerchant() if not model then return "Merchant left" end
-	if not reachMerchant(model,pos) then return "Couldn't reach merchant" end local items=openShop(model) if S.stop then return "Stopped" end
-	if type(items)~="table" then return "Shop didn't open" end local item for _,v in pairs(items) do if type(v)=="table" and v.id==buy.id then item=v end end
-	local cost=item and tonumber(item.cost) if not cost then return "Not in the shop" end if cost>buy.price() then return "Price is higher: "..short(cost) end
+local function buyFrom(item) local model,pos=findMerchant() if not model then return "Merchant left" end
+	if dist(pos)>12 and not reachMerchant(model,pos) then return "Couldn't reach merchant" end local items=openShop(model) if S.stop then return "Stopped" end
+	if type(items)~="table" then return "Shop didn't open" end local offer for _,v in pairs(items) do if type(v)=="table" and v.id==item.id then offer=v end end
+	local cost=offer and tonumber(offer.cost) if not cost then return "Not in the shop" end if cost>itemPrice(item) then return "Price is higher: "..short(cost) end
 	if level("Souls")<cost then return "Not enough Souls" end
 	--One request only. If it isn't confirmed, don't risk paying twice.
-	local before=level(buy.attribute) S.tries=3 S.sendBuy(buy.id) local t=os.clock() while level(buy.attribute)<=before and os.clock()-t<6 do task.wait() end
-	if level(buy.attribute)<=before then return "Unconfirmed, check it" end S.buy=#BUYS S.save() --so the next run doesn't buy it again
-	return "Bought "..buy.name end
-local function runMerchant(buy) bindCharacter() if not alive() then return end local home=S.hold or root.Position S.tries,S.retryAt=S.tries+1,os.clock()+15
-	S.status="Buying "..buy.name local ok,result=pcall(buyFrom,buy) if S.stop then S.tries=3 end S.note=ok and result or "Error, see console"
-	if not ok then S.tries=3 warn("[Merchant] "..tostring(result)) end notify(S.note) local bought=S.note:sub(1,6)=="Bought"
-	discord(bought and S.note or "Purchase not made: "..buy.name, (bought and "" or "**Reason:** "..S.note.."\n").."**Souls now:** "..short(level("Souls")),
-	bought and 0x2ECC71 or 0xE74C3C) S.lastPurchase=("**Last purchase try:** %s (%s) <t:%d:R>"):format(buy.name,S.note,os.time()) S.status="Returning"
+	local name,attribute,souls=itemName(item),itemAttribute(item),level("Souls") local before=attribute and level(attribute)
+	local function confirmed() return attribute~=nil and level(attribute)>before or level("Souls")<=souls-cost/2 end S.tries=3 S.sendBuy(item.id) local t=os.clock()
+	while not confirmed() and os.clock()-t<6 do task.wait() end if not confirmed() then return "Unconfirmed, check it" end S.gotItem(item) S.tries=0 return "Bought "..name,true end
+--Buys, then goes on with the next level while you can afford it.
+local function runMerchant(item) bindCharacter() if not alive() then return end local home=S.hold or root.Position S.tries,S.retryAt=S.tries+1,os.clock()+15
+	for _=1,20 do local name=itemName(item) S.status="Buying "..name local ok,result,bought=pcall(buyFrom,item) S.note=ok and result or "Error, see console"
+	if not ok then S.tries=3 warn("[Merchant] "..tostring(result)) end notify(S.note) discord(bought and S.note or "Purchase not made: "..name,
+	(bought and "" or "**Reason:** "..S.note.."\n").."**Souls now:** "..short(level("Souls")),bought and 0x2ECC71 or 0xE74C3C)
+	S.lastPurchase=("**Last purchase try:** %s (%s) <t:%d:R>"):format(name,S.note,os.time())
+	--The cheapest one isn't here: try the next cheapest. An unconfirmed purchase ends the visit's buying.
+	local missing=S.buy=="cheapest" and result=="Not in the shop" if missing then S.notSold[item.id]=true end item=ok and (bought or missing) and merchantItem() or nil
+	if not item or S.stop or not alive() or not S.watch then break end task.wait(1) end if S.stop then S.tries=3 end S.status="Returning"
 	if alive() and goHome(home) then S.status="Back from the merchant" else S.auto=false S.status="Couldn't return, auto stopped" end end
 --## sweeping
 local unreachable=setmetatable({},{__mode="k"}) --orbs that teleporting can't get to
@@ -432,15 +465,17 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --and applied on every run. Closing the window doesn't change it.
 local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
-function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=BUYS[S.buy].name,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
+function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
 	if not ok then warn("[Config] Couldn't save: "..tostring(err)) end end
 --Anything missing or invalid in the file keeps its default.
 local function loadConfig() if not (isfile and isfile(CONFIG_FILE)) then return end
 	local ok,config=pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end) if not ok or type(config)~="table" then
 	warn("[Config] Settings file is damaged, using the defaults") return end for _,key in ipairs(TOGGLES) do if type(config[key])=="boolean" then S[key]=config[key] end end
-	if not webhook then S.discord,S.server=false,false end if table.find(PATTERN_ORDER,config.pattern) then S.pattern=config.pattern end for i,buy in ipairs(BUYS) do
-	if buy.name==config.buy then S.buy=i end end S.tab=config.tab if type(config.minutes)=="number" then S.minutes=math.clamp(math.floor(config.minutes),1,60) end
+	if not webhook then S.discord,S.server=false,false end if table.find(PATTERN_ORDER,config.pattern) then S.pattern=config.pattern end
+	--Older versions saved these names.
+	local choice=({["Soul Stage IV"]="stage",["Soul Gain +1"]="MerchantSoulFlatBuff",["Soul Gain buff"]="MerchantSoulBuff",["Nothing (alert only)"]="nothing"})[config.buy] or config.buy
+	if choice~=nil then S.buy=table.find(buyChoices(),choice) and choice or "nothing" end S.tab=config.tab if type(config.minutes)=="number" then S.minutes=math.clamp(math.floor(config.minutes),1,60) end
 	if type(config.sight)=="number" then S.sight=math.clamp(math.floor(config.sight),100,2000) end
 	if type(config.key)=="string" and pcall(function() return Enum.KeyCode[config.key] end) then S.key=config.key end
 	--Size and position are kept on screen, in case the game window is smaller now. The library limits the size itself.
@@ -500,10 +535,10 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	ui.once=box:AddButton({Text="Collect once",Func=function() if S.busy then S.auto,S.stop=false,true S.save() else S.once=true end end})
 	ui.orbs=group(tab.Orbs,"Left","On the map","map") ui.total=ui.orbs:AddLabel("",true)
 	box=group(tab.Orbs,"Right","Merchant","store") ui.merchant=box:AddLabel("Away",true)
-	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys the item below, once per visit.")
-	local names={} for i,buy in ipairs(BUYS) do names[i]=buy.name end
-	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=names,Default=BUYS[S.buy].name,Tooltip="Bought by itself when the merchant is here and you have enough Souls.",
-	Callback=function(name) local i=table.find(names,name) if not i or S.buy==i then return end S.buy=i S.save() end}) ui.price=box:AddLabel("",true) end
+	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys what's picked below, going on with the next level while you can afford it.")
+	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=buyChoices(),Default=S.buy,Tooltip="Bought by itself when the merchant is here and you have enough Souls. The list and prices come from the game.",
+	FormatListValue=function(choice) return buyLabel(choice) end,FormatDisplayValue=function(choice) return buyLabel(choice,true) end,
+	Callback=function(choice) if not choice or S.buy==choice then return end S.buy,S.note,S.tries,S.retryAt=choice,nil,0,0 S.save() end}) ui.price=box:AddLabel("",true) end
 do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
@@ -566,7 +601,10 @@ Lib:OnUnload(S.close)
 --Moving, resizing and sliders are saved half a second after they stop.
 for _,property in ipairs({"Position","Size"}) do Lib:GiveSignal(Window.MainFrame:GetPropertyChangedSignal(property):Connect(function() S.changedAt=os.clock() end)) end
 local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key] then ui[key]:SetValue(S[key]) end end
-	if ui.pattern.Value~=S.pattern then ui.pattern:SetValue(S.pattern) end local buy=BUYS[S.buy] if ui.buy.Value~=buy.name then ui.buy:SetValue(buy.name) end
+	if ui.pattern.Value~=S.pattern then ui.pattern:SetValue(S.pattern) end
+	--Prices, levels and items change while playing, so the list is rebuilt when its text does.
+	local choices,labels=buyChoices(),{} for i,choice in ipairs(choices) do labels[i]=buyLabel(choice) end local text=table.concat(labels,"\n")
+	if S.buyText~=text then S.buyText=text ui.buy:SetValues(choices) end if ui.buy.Value~=S.buy and table.find(choices,S.buy) then ui.buy:SetValue(S.buy) end
 	if Window.Footer~=S.status then Window.Footer=S.status Window:SetFooter(S.status) end
 	local shown=Lib.ActiveTab and Lib.ActiveTab.Name if shown and shown~=S.tab then S.tab=shown S.save() end
 	if S.changedAt and os.clock()-S.changedAt>0.5 then S.changedAt=nil local frame=Window.MainFrame local at,size,area=frame.Position,frame.Size,Lib.ScreenGui.AbsoluteSize
@@ -578,8 +616,9 @@ local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key
 	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
 	setText(ui.move,"Next AFK move: "..(active and S.afk and (S.moveWaits and "when unseen" or ("%d min"):format(math.max(math.ceil((S.moveAt-os.clock())/60),0))) or "-")) updatePlayers()
 	trackMerchant() local state=S.note or (S.visit and "Here now" or "Away")
-	if not S.note and buy.id and not buy.owned() and level("Souls")<buy.price() then state=("%s, need %s more Souls"):format(state,short(buy.price()-level("Souls"))) end
-	setText(ui.merchant,state) setText(ui.price,not buy.id and "Only alerts you" or buy.owned() and "You already own this" or "Costs "..short(buy.price()).." Souls") end
+	local item,why=shopItem(S.buy) local cost=item and itemPrice(item)
+	if not S.note and item and level("Souls")<cost then state=("%s, need %s more Souls"):format(state,short(cost-level("Souls"))) end
+	setText(ui.merchant,state) setText(ui.price,item and ("Next: %s, %s Souls"):format(itemName(item),short(cost)) or why) end
 --## loops
 task.spawn(function() local lastStatus,failed=-math.huge,false while not S.dead do local ok,err=pcall(function() checkFlags() if os.clock()-lastStatus>=STATUS_EVERY then
 	lastStatus=os.clock() if S.server then S.statusOk=updateStatus() end cleanAlerts() end end) if not ok and not failed then failed=true
