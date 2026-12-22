@@ -1,21 +1,33 @@
--- End's Utility for Malachite Miners 2 (Potassium), COMPACT copy. Same code as MalachiteMiners2Utility.lua,
--- which has the line breaks and all the comments: look there for the reason behind something.
+-- End's Utility for Malachite Miners 2 (Potassium), COMPACT copy. MalachiteMiners2Utility.lua is the same script with line breaks and all
+-- the comments, but still with the old hand-made menu: look there for the reason behind something outside the menu.
 -- FIND: grep "--##" for sections, "function name" for code (most small functions are one line).
--- NAMES: RS ReplicatedStorage, UIS UserInputService, Win window frame, CATS the "All"/"Any rare" categories, def definition,
+-- NAMES: RS ReplicatedStorage, Lib the Obsidian menu library, UI our window and its helpers, CATS the "All"/"Any rare" categories, def definition,
 --  pos position, char character, hum humanoid, go() keep going?, orePos ore position, toGrid world->game coords, toWorld back,
 --  selVer goes up when the selection changes, reqLevel required level, rad radiation, conn connection, cur current.
--- RULES: Luau allows 200 locals in the main chunk and this is close, so put new things in a table (watch, finish, deep, checklist,
+-- MENU: Obsidian (docs.mspaint.cc/obsidian), pinned by `commit` below, downloaded once and kept in the workspace folder. Without it the
+--  script doesn't start. Add options with UI.toggle(box,key,text,tip,action); texts longer than about 28 letters don't fit, use the tip.
+--  In callbacks and the worker, only call label:SetText when the text changed (UI.setText), because it measures the text and can yield.
+-- RULES: Luau allows 200 locals in the main chunk and this is close, so put new things in a table (UI, watch, finish, deep, checklist,
 --  medkit, chests, mined, leveling). Booleans in `state` save themselves; other settings go in saveConfig. One worker
 --  (workerStep) does all mining; it must call watch.wait(kind) whenever it has a reason not to mine.
 -- GAME: X=worldX/6, Y=(30000-worldY)/6 (down is +), Z=worldZ/6. Blocks are workspace.Mine.<chunk>.<ore>, loaded only near the
 --  player. RS.MineConditions counts up to 250000, then the mine resets. A broken block shows up in workspace named after the UserId.
 --  Teleporting/Full/Radiation/Level/Pinned are under the player. Barrier blocks take Strength seconds. Layer blocks fill one Y level.
 --  Optimal depth = 100 + 300 * the level of "Data" in the player's base; standing deeper than that cuts mining power to a quarter.
-local env=getgenv() if type(env.EndsMM2UtilityUnload)=="function" then pcall(env.EndsMM2UtilityUnload) end if not game:IsLoaded() then game.Loaded:Wait() end
+local env=getgenv() if not game:IsLoaded() then game.Loaded:Wait() end
 local Players=game:GetService("Players") local Lighting=game:GetService("Lighting") local RS=game:GetService("ReplicatedStorage") local RunS=game:GetService("RunService")
-local UIS=game:GetService("UserInputService") local StarterGui=game:GetService("StarterGui") local Http=game:GetService("HttpService") local Plr=Players.LocalPlayer
+local StarterGui=game:GetService("StarterGui") local Http=game:GetService("HttpService") local Plr=Players.LocalPlayer
 if game.GameId~=4052564609 then warn("[MM2 Utility] This script only works in Malachite Miners 2.") pcall(function() StarterGui:SetCore("SendNotification",{Title="End's MM2 Utility",
 	Text="This script only works in Malachite Miners 2.",Duration=10,}) end) return end
+--The menu library comes first, so a failed download leaves a copy that is already running alone
+local Lib
+do local commit="94394938c3130a10dd5932dcf0e261224efc6cd6" local file="EndsMM2_Obsidian_"..string.sub(commit,1,7)..".lua" local problem for attempt=1,4 do local cached=attempt==1 and isfile and isfile(file)
+	local ok,source=pcall(function() if cached then return readfile(file) end return game:HttpGet("https://raw.githubusercontent.com/deividcomsono/Obsidian/"..commit.."/Library.lua") end)
+	local run if ok and type(source)=="string" and #source>1e5 then run,problem=loadstring(source,"=Obsidian") else problem=ok and "unexpected download" or source end if run then
+	local built,result=pcall(run) if built then Lib=result if not cached and writefile then pcall(writefile,file,source) end break end problem=result end if not cached then task.wait(1) end end
+	if not Lib then warn("[MM2 Utility] Couldn't load the menu library: "..tostring(problem)) pcall(function() StarterGui:SetCore("SendNotification",{Title="End's MM2 Utility",
+	Text="Couldn't download the menu. Run the script again in a moment.",Duration=10,}) end) return end end
+if type(env.EndsMM2UtilityUnload)=="function" then pcall(env.EndsMM2UtilityUnload) end
 local Mine=workspace:WaitForChild("Mine") local Ores=RS:WaitForChild("Ores")
 --## State and helpers
 local ALERT_SOUND="rbxasset://sounds/electronicpingshort.wav"
@@ -94,104 +106,26 @@ state.ores=loadSelection("ores",ANY_RARE) state.espOres=loadSelection("espOres",
 for name,amount in pairs(saved("needed",{})) do if type(name)=="string" and isOre(name) and not isCrystalOre(name) and type(amount)=="number" and amount>=1 then state.needed[name]=math.floor(amount) end end
 local function fmtNum(number) local text=string.format("%.0f",number) local count repeat text,count=string.gsub(text,"^(%d+)(%d%d%d)","%1,%2") until count==0 return text end
 --## UI
-local COLORS={window=Color3.fromRGB(25,27,33),panel=Color3.fromRGB(35,38,46),control=Color3.fromRGB(46,50,60),accent=Color3.fromRGB(64,140,255),text=Color3.fromRGB(235,238,245),
-	muted=Color3.fromRGB(150,156,170),}
 local function create(className,props,parent) local instance=Instance.new(className) for key,value in pairs(props) do instance[key]=value end if instance:IsA("GuiObject") then
 	instance.BorderSizePixel=0 end instance.Parent=parent return instance end
-local function round(parent,radius) create("UICorner",{CornerRadius=UDim.new(0,radius or 6)},parent) end
-local Gui=create("ScreenGui",{Name="EndsMM2Utility",ResetOnSpawn=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling,DisplayOrder=100,},gethui and gethui() or Plr:WaitForChild("PlayerGui"))
---The size the player chose
-local MIN_SIZE=Vector2.new(320,260)
-local winSize=Vector2.new(math.max(saved("windowWidth",440),MIN_SIZE.X),math.max(saved("windowHeight",440),MIN_SIZE.Y))
-local Win=create("Frame",{Size=UDim2.fromOffset(winSize.X,winSize.Y),Position=UDim2.new(0.5,-winSize.X/2,0.5,-winSize.Y/2),BackgroundColor3=COLORS.window,Active=true,},Gui)
-round(Win,8)
-do local x,y=saved("windowX",-1),saved("windowY",-1) local screen=workspace.CurrentCamera.ViewportSize if x>=0 and y>=0 and x<=screen.X-100 and y<=screen.Y-100 then Win.Position=UDim2.fromOffset(x,y) end end
-local function fitWindow() local screen=workspace.CurrentCamera.ViewportSize Win.Size=UDim2.fromOffset(math.clamp(winSize.X,MIN_SIZE.X,math.max(screen.X-20,MIN_SIZE.X)),math.clamp(winSize.Y,MIN_SIZE.Y,math.max(screen.Y-80,MIN_SIZE.Y))) end
-fitWindow()
-connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"),function() fitWindow() local screen,pos=workspace.CurrentCamera.ViewportSize,Win.AbsolutePosition
-	if pos.X>screen.X-100 or pos.Y>screen.Y-100 then Win.Position=UDim2.fromOffset(math.max(math.min(pos.X,screen.X-Win.AbsoluteSize.X),0),math.max(math.min(pos.Y,screen.Y-Win.AbsoluteSize.Y-60),0)) end end)
-local menuKey=Enum.KeyCode.RightShift pcall(function() menuKey=Enum.KeyCode[saved("menuKey","RightShift")] end) local captureKey
-local TitleBar=create("Frame",{Size=UDim2.new(1,0,0,36),BackgroundTransparency=1,Active=true,},Win)
-create("TextLabel",{Text="End's Malachite Miners 2 Utility",Size=UDim2.new(1,-60,1,0),Position=UDim2.fromOffset(12,0),BackgroundTransparency=1,TextColor3=COLORS.text,TextXAlignment=Enum.TextXAlignment.Left,
-	Font=Enum.Font.GothamBold,TextSize=14,},TitleBar)
-local CloseButton=create("TextButton",{Text="X",Size=UDim2.fromOffset(28,24),Position=UDim2.new(1,-36,0,6),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,Font=Enum.Font.GothamBold,
-	TextSize=13,},TitleBar)
-round(CloseButton)
-local TabBar=create("Frame",{Size=UDim2.new(1,-24,0,28),Position=UDim2.fromOffset(12,38),BackgroundTransparency=1,},Win)
-create("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,},TabBar)
---Dragging the title bar moves the window
-do local dragStart,startPos local resizeStart,startSize,resizeX,resizeY local function addGrip(props,x,y) props.AutoButtonColor=false props.BackgroundTransparency=1 props.TextColor3=COLORS.muted
-	props.TextSize=14 props.ZIndex=5 local grip=create("TextButton",props,Win) connect(grip.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-	resizeStart,startSize,resizeX,resizeY=input.Position,Win.AbsoluteSize,x,y end end) connect(grip.MouseEnter,function() grip.TextColor3=COLORS.accent end) connect(grip.MouseLeave,function()
-	grip.TextColor3=COLORS.muted end) end addGrip({Name="ResizeRight",Text="",Size=UDim2.new(0,6,1,-56),Position=UDim2.new(1,-4,0,36)},1,0) addGrip({Name="ResizeBottom",Text="",Size=UDim2.new(1,-20,0,6),Position=UDim2.new(0,0,1,-4)},0,1)
-	addGrip({Name="ResizeCorner",Text="\u{25E2}",Size=UDim2.fromOffset(18,18),Position=UDim2.new(1,-18,1,-18)},1,1) connect(TitleBar.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-	dragStart,startPos=input.Position,Win.Position end end) connect(UIS.InputChanged,function(input) if dragStart and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then
-	local delta=input.Position-dragStart Win.Position=UDim2.new(startPos.X.Scale,startPos.X.Offset+delta.X,startPos.Y.Scale,startPos.Y.Offset+delta.Y) elseif resizeStart and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then
-	local delta=input.Position-resizeStart winSize=Vector2.new(math.max(startSize.X+delta.X*resizeX,MIN_SIZE.X),math.max(startSize.Y+delta.Y*resizeY,MIN_SIZE.Y)) fitWindow() end end)
-	connect(UIS.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then if resizeStart then winSize=Win.AbsoluteSize end
-	dragStart,resizeStart=nil,nil end end) connect(UIS.InputBegan,function(input,processed) if captureKey and input.UserInputType==Enum.UserInputType.Keyboard then captureKey(input.KeyCode)
-	elseif not processed and input.KeyCode==menuKey then Win.Visible=not Win.Visible end end) end
-local NoticeHolder=create("Frame",{Size=UDim2.new(0,280,1,-24),Position=UDim2.new(1,-292,0,12),BackgroundTransparency=1,},Gui)
-create("UIListLayout",{VerticalAlignment=Enum.VerticalAlignment.Bottom,Padding=UDim.new(0,8),},NoticeHolder)
-local function notify(title,content,duration) if not alive then return end local card=create("Frame",{Size=UDim2.new(1,0,0,58),BackgroundColor3=COLORS.panel,},NoticeHolder)
-	round(card) create("TextLabel",{Text=title,Size=UDim2.new(1,-20,0,20),Position=UDim2.fromOffset(10,6),BackgroundTransparency=1,TextColor3=COLORS.text,TextXAlignment=Enum.TextXAlignment.Left,
-	Font=Enum.Font.GothamBold,TextSize=13,},card) create("TextLabel",{Text=content,Size=UDim2.new(1,-20,0,26),Position=UDim2.fromOffset(10,27),BackgroundTransparency=1,TextColor3=COLORS.muted,
-	TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Top,TextWrapped=true,Font=Enum.Font.Gotham,TextSize=12,},card) task.delay(duration or 5,function()
-	card:Destroy() end) end
-local tabs={}
-local function makeTab(name) local button=create("TextButton",{Text=name,Size=UDim2.new(0.25,-5,0,28),BackgroundColor3=COLORS.panel,TextColor3=COLORS.text,Font=Enum.Font.GothamSemibold,
-	TextSize=13,LayoutOrder=#tabs+1,},TabBar) create("UISizeConstraint",{MaxSize=Vector2.new(90,28)},button) round(button) local page=create("ScrollingFrame",{Size=UDim2.new(1,-24,1,-84),
-	Position=UDim2.fromOffset(12,74),BackgroundTransparency=1,ScrollBarThickness=4,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,Visible=false,},Win) create("UIListLayout",{
-	Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder,},page) local tab={button=button,page=page,order=0} table.insert(tabs,tab) function tab:Select() for _,other in ipairs(tabs) do
-	other.page.Visible=other==self other.button.BackgroundColor3=other==self and COLORS.accent or COLORS.panel end end connect(button.MouseButton1Click,function() tab:Select() end)
-	local function row(text) tab.order=tab.order+1 local item=create("TextButton",{Text="",AutoButtonColor=false,Size=UDim2.new(1,-8,0,36),BackgroundColor3=COLORS.panel,LayoutOrder=tab.order,},page)
-	round(item) local label=create("TextLabel",{Text=text,Size=UDim2.new(1,-74,1,0),Position=UDim2.fromOffset(12,0),BackgroundTransparency=1,TextColor3=COLORS.text,TextXAlignment=Enum.TextXAlignment.Left,
-	TextTruncate=Enum.TextTruncate.AtEnd,Font=Enum.Font.Gotham,TextSize=13,},item) return item,label end function tab:AddButton(opts) local item,label=row(opts.Name) connect(item.MouseButton1Click,function()
-	task.spawn(opts.Callback,label) end) end function tab:AddList() tab.order=tab.order+1 local panel=create("Frame",{Size=UDim2.new(1,-8,0,0),AutomaticSize=Enum.AutomaticSize.Y,
-	BackgroundColor3=COLORS.panel,LayoutOrder=tab.order,},page) round(panel) create("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder},panel) create("UIPadding",{PaddingTop=UDim.new(0,6),PaddingBottom=UDim.new(0,6),
-	PaddingLeft=UDim.new(0,12),PaddingRight=UDim.new(0,12),},panel) local lines={} return function(entries) for index,entry in ipairs(entries) do local line=lines[index] if not line then
-	line={frame=create("Frame",{Size=UDim2.new(1,0,0,22),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=index},panel)} for _,side in ipairs({"Left","Right"}) do
-	line[side]=create("TextLabel",{Size=side=="Left" and UDim2.new(1,-64,0,22) or UDim2.new(0,60,0,22),Position=side=="Left" and UDim2.new() or UDim2.new(1,-60,0,0),BackgroundTransparency=1,
-	TextXAlignment=Enum.TextXAlignment[side],AutomaticSize=side=="Left" and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,TextWrapped=side=="Left",Font=Enum.Font.Gotham,TextSize=13,},line.frame) end
-	lines[index]=line end line.Left.Text,line.Right.Text=entry.text,entry.side or "" line.Left.TextColor3=entry.color or COLORS.text line.Right.TextColor3=entry.color or COLORS.muted
-	line.frame.Visible=true end for index=#entries+1,#lines do lines[index].frame.Visible=false end end end function tab:AddToggle(opts) local item=row(opts.Name) local track=create("Frame",{
-	Size=UDim2.fromOffset(38,20),Position=UDim2.new(1,-50,0.5,-10),BackgroundColor3=COLORS.control,},item) round(track,10) local knob=create("Frame",{Size=UDim2.fromOffset(16,16),
-	Position=UDim2.fromOffset(2,2),BackgroundColor3=COLORS.text,},track) round(knob,8) local toggle={Value=false} function toggle:Set(value) self.Value=value track.BackgroundColor3=value and COLORS.accent or COLORS.control
-	knob.Position=UDim2.fromOffset(value and 20 or 2,2) task.spawn(opts.Callback,value) end connect(item.MouseButton1Click,function() toggle:Set(not toggle.Value) end) toggle:Set(opts.Default==true) return toggle end
-	function tab:AddLabel(text) local _,label=row(text) label.Size=UDim2.new(1,-24,1,0) label.TextColor3=COLORS.muted return label end
-	function tab:AddNumber(opts) local item,label=row(opts.Name) label.Size=UDim2.new(1,-110,1,0) local box=create("TextBox",{Text=opts.Default and tostring(opts.Default) or "",PlaceholderText="",Size=UDim2.fromOffset(80,24),
-	Position=UDim2.new(1,-92,0.5,-12),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,PlaceholderColor3=COLORS.muted,ClearTextOnFocus=false,Font=Enum.Font.Gotham,TextSize=13,},item) round(box,4)
-	connect(box.FocusLost,function() local digits=string.gsub(box.Text,"%D","") local number=tonumber(string.sub(digits,1,6)) if number and number<opts.Min then number=nil end box.Text=number and tostring(number) or "" task.spawn(opts.Callback,number) end) return box end
-	function tab:AddTickbox(opts) local item,label=row(opts.Name)
-	local box=create("TextLabel",{Text="",Size=UDim2.fromOffset(20,20),Position=UDim2.new(1,-32,0.5,-10),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,Font=Enum.Font.GothamBold,
-	TextSize=14,},item) round(box,4) label.Size=UDim2.new(1,-56,1,0) local tickbox={Value=false,Label=label} function tickbox:Set(value) self.Value=value box.Text=value and "\u{2713}" or ""
-	box.BackgroundColor3=value and COLORS.accent or COLORS.control task.spawn(opts.Callback,value) end connect(item.MouseButton1Click,function() tickbox:Set(not tickbox.Value) end)
-	tickbox:Set(opts.Default==true) return tickbox end function tab:AddKeybind(opts) local item,label=row("") local function show() label.Text=opts.Name..": "..menuKey.Name end
-	connect(item.MouseButton1Click,function() label.Text=opts.Name..": press a key..." captureKey=function(key) if key==Enum.KeyCode.Unknown then return end captureKey=nil if key~=Enum.KeyCode.Escape then
-	menuKey=key end show() end end) show() end function tab:AddOrePicker(opts) local sel=opts.Selected local item,label=row("") create("TextLabel",{Text="v",Size=UDim2.fromOffset(20,36),
-	Position=UDim2.new(1,-32,0,0),BackgroundTransparency=1,TextColor3=COLORS.muted,Font=Enum.Font.GothamBold,TextSize=13,},item) tab.order=tab.order+1 local panel=create("Frame",{
-	Size=UDim2.new(1,-8,0,230),BackgroundColor3=COLORS.panel,LayoutOrder=tab.order,Visible=false,},page) round(panel) local function fitPanel() panel.Size=UDim2.new(1,-8,0,math.max(230,page.AbsoluteSize.Y-130)) end
-	connect(page:GetPropertyChangedSignal("AbsoluteSize"),fitPanel) fitPanel() local searchBox=create("TextBox",{Text="",PlaceholderText="Search ores...",Size=UDim2.new(1,-90,0,28),
-	Position=UDim2.fromOffset(8,8),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,PlaceholderColor3=COLORS.muted,ClearTextOnFocus=false,Font=Enum.Font.Gotham,TextSize=13,},panel)
-	round(searchBox) local clearButton=create("TextButton",{Text="Clear",Size=UDim2.fromOffset(66,28),Position=UDim2.new(1,-74,0,8),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,
-	Font=Enum.Font.Gotham,TextSize=13,},panel) round(clearButton) local list=create("ScrollingFrame",{Size=UDim2.new(1,-16,1,-48),Position=UDim2.fromOffset(8,42),BackgroundTransparency=1,
-	ScrollBarThickness=4,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,},panel) create("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder},list) local shown={}
-	local function showTicks() label.Text=opts.Name..": "..describe(sel,opts.Amounts~=nil) for value,entry in pairs(shown) do local ticked=sel[value]==true local progress=ticked and opts.Amounts and progText(value)
-	entry.button.Text=(ticked and "\u{2713}  " or "      ")..(progress and progress.."  " or "")..entry.text entry.button.TextColor3=ticked and COLORS.accent or COLORS.text if entry.amount then
-	entry.amount.Visible=ticked entry.button.Size=UDim2.new(1,ticked and -84 or 0,0,26) end end end local function changed(value) if opts.Everything and next(sel)==nil then sel[opts.Everything]=true end
-	showTicks() task.spawn(opts.Callback,value) end local function addAmountBox(button,value) local amounts=opts.Amounts local box=create("TextBox",{Text=amounts[value] and tostring(amounts[value]) or "",
-	PlaceholderText="no limit",Size=UDim2.fromOffset(70,22),Position=UDim2.new(1,4,0,2),BackgroundColor3=COLORS.control,TextColor3=COLORS.text,PlaceholderColor3=COLORS.muted,
-	ClearTextOnFocus=false,Font=Enum.Font.Gotham,TextSize=13,},button) round(box,4) box.FocusLost:Connect(function() local digits=string.gsub(box.Text,"%D","") local amount=tonumber(string.sub(digits,1,9))
-	amounts[value]=amount and amount>=1 and amount or nil box.Text=amounts[value] and tostring(amounts[value]) or "" changed() end) return box end local function tick(value) if sel[value] then
-	sel[value]=nil changed() return end if value==opts.Everything then table.clear(sel) elseif opts.Everything then sel[opts.Everything]=nil end sel[value]=true changed(value) end
-	local function refresh() for _,entry in pairs(shown) do entry.button:Destroy() end table.clear(shown) for index,entry in ipairs(opts.Search(searchBox.Text)) do local button=create("TextButton",{
-	Size=UDim2.new(1,0,0,26),BackgroundTransparency=1,TextXAlignment=Enum.TextXAlignment.Left,TextTruncate=Enum.TextTruncate.AtEnd,Font=Enum.Font.Gotham,TextSize=13,LayoutOrder=sel[entry.value] and index-10000 or index,},list)
-	local amount=opts.Amounts and isOre(entry.value) and not isCrystalOre(entry.value) and addAmountBox(button,entry.value) or nil shown[entry.value]={button=button,text=entry.text,amount=amount}
-	button.MouseButton1Click:Connect(function() tick(entry.value) end) end showTicks() end connect(searchBox:GetPropertyChangedSignal("Text"),refresh) connect(clearButton.MouseButton1Click,function()
-	table.clear(sel) if opts.Amounts then table.clear(opts.Amounts) for value,entry in pairs(shown) do if entry.amount then entry.amount.Text="" end end end changed() end) connect(item.MouseButton1Click,function()
-	panel.Visible=not panel.Visible if panel.Visible then refresh() end end) showTicks() return {Update=showTicks} end return tab end
-local Main=makeTab("Main") local Esp=makeTab("ESP") local Mined=makeTab("Mined") local Misc=makeTab("Misc") Main:Select()
-for _,tab in ipairs(tabs) do if tab.button.Text==saved("tab","Main") then tab:Select() end end
+local UI={tab={}}
+do local screen=workspace.CurrentCamera.ViewportSize local w,h=math.min(saved("menuWidth",760),screen.X-64),math.min(saved("menuHeight",580),screen.Y-64) local x,y=saved("windowX",-1),saved("windowY",-1)
+	UI.window=Lib:CreateWindow({Title="End's MM2 Utility",Footer="Status: idle",Icon="pickaxe",Size=UDim2.fromOffset(w,h),Center=x<0 or y<0,Position=UDim2.fromOffset(math.clamp(x,0,math.max(screen.X-w,0)),
+	math.clamp(y,0,math.max(screen.Y-h,0))),ToggleKeybind=Enum.KeyCode.RightShift,ShowCustomCursor=false,NotifySide="BottomRight"}) end
+--In case the script stops with an error before it is fully set up; replaced at the end
+env.EndsMM2UtilityUnload=function() alive=false Lib:Unload() env.EndsMM2UtilityUnload=nil end
+for _,info in ipairs({{"Main","pickaxe"},{"ESP","eye"},{"Mined","list"},{"Misc","settings"}}) do UI.tab[info[1]]=UI.window:AddTab(info[1],info[2]) end
+if UI.tab[saved("tab","Main")] then UI.tab[saved("tab","Main")]:Show() end
+local function notify(title,content,duration) if alive then task.spawn(function() Lib:Notify({Title=title,Description=content,Time=duration or 5}) end) end end
+function UI.setText(label,text) if label.Text~=text then label:SetText(text) end end
+--A switch for state[key]. action(on,starting) runs when it changes, and once at the start if it's on. kind: "AddCheckbox" for a tickbox
+function UI.toggle(box,key,text,tip,action,kind) local control=box[kind or "AddToggle"](box,key,{Text=text,Tooltip=tip,Default=state[key],Callback=function(on) if state[key]==on then return end state[key]=on
+	if action then task.spawn(action,on,false) end end}) if action and state[key] then task.spawn(action,true,true) end return control end
+--A box for a whole number, or nil when it's empty. The library only takes what you type after Enter, so this also takes it when you click away
+function UI.number(box,idx,opts) local field field=box:AddInput(idx,{Text=opts.Name,Default=opts.Default and tostring(opts.Default) or "",Placeholder="no limit",Tooltip=opts.Tip,Finished=true,ClearTextOnFocus=false,
+	Callback=function(text) local digits=string.gsub(text,"%D","") local number=tonumber(string.sub(digits,1,opts.Digits)) if number and number<opts.Min then number=nil end
+	field.Value=number and tostring(number) or "" field.Container.Text=field.Value opts.Callback(number) end}) field.Container.FocusLost:Connect(function(enter) if not enter and field.Container.Text~=field.Value then
+	field:SetValue(field.Container.Text) end end) return field end
 --## Block index
 --Blocks sit on a 6 stud grid, in the same coordinates the game shows
 local cells={}
@@ -435,13 +369,34 @@ local function depositAll() RS.MoveItem:FireServer(nil,nil,nil) end
 --## Main tab
 --Every ore in the game, with its spawn range
 local allOres={}
-for _,def in ipairs(Ores:GetChildren()) do if isOre(def.Name) then table.insert(allOres,{name=def.Name,lower=string.lower(def.Name),spawn=spawnText(def)}) end end
-local function searchOres(query,specials) query=string.lower(query) local counts={} for _,chunk in ipairs(Mine:GetChildren()) do for _,ore in ipairs(chunk:GetChildren()) do
-	counts[ore.Name]=(counts[ore.Name] or 0)+1 end end local results={} for _,entry in ipairs(allOres) do if string.find(entry.lower,query,1,true) then local count=counts[entry.name] or 0
-	table.insert(results,{value=entry.name,count=count,text=entry.name..(count>0 and " ("..count.." in mine)" or "").."  |  "..entry.spawn,}) end end table.sort(results,function(a,b)
-	if (a.count>0)~=(b.count>0) then return a.count>0 end return a.value<b.value end) local pos=1 for _,special in ipairs(specials) do if string.find(string.lower(special),query,1,true) then
-	table.insert(results,pos,{value=special,text=special}) pos=pos+1 end end return results end
-local statusLabel=Main:AddLabel("Status: idle") local function setStatus(text) statusLabel.Text="Status: "..text end
+for _,def in ipairs(Ores:GetChildren()) do if isOre(def.Name) then table.insert(allOres,{name=def.Name,spawn=spawnText(def)}) end end
+--The special entries, then the ores in the mine right now, then the rest
+local function listOres(specials) local counts={} for _,chunk in ipairs(Mine:GetChildren()) do for _,ore in ipairs(chunk:GetChildren()) do counts[ore.Name]=(counts[ore.Name] or 0)+1 end end local results={}
+	for _,entry in ipairs(allOres) do local count=counts[entry.name] or 0 table.insert(results,{value=entry.name,count=count,text=entry.name..(count>0 and " ("..count.." in mine)" or "").."  |  "..entry.spawn,}) end
+	table.sort(results,function(a,b) if (a.count>0)~=(b.count>0) then return a.count>0 end return a.value<b.value end) for index,special in ipairs(specials) do
+	table.insert(results,index,{value=special,text=special}) end return results end
+--A searchable list to tick ores in. Everything: an entry that is ticked by itself, and again when nothing else is left. Amounts: gives
+--every ticked ore a box in AmountBox for how many are needed
+function UI.orePicker(box,idx,opts) local sel,amounts,texts,width,rows,list=opts.Selected,opts.Amounts,{},0,{},nil
+	local function names() local ticked,rest={},{} table.clear(texts) for _,entry in ipairs(listOres(opts.Specials)) do texts[entry.value]=entry.text table.insert(sel[entry.value] and ticked or rest,entry.value) end
+	return table.move(rest,1,#rest,#ticked+1,ticked) end local function showAmounts() if not amounts then return end local wanted={} for name in pairs(sel) do if isOre(name) and not isCrystalOre(name) then
+	table.insert(wanted,name) end end table.sort(wanted) for _,name in ipairs(wanted) do local row=rows[name] if not row then row=UI.number(opts.AmountBox,"amount "..name,{Name=name,Default=amounts[name],Min=1,Digits=9,
+	Callback=function(amount) amounts[name]=amount showAmounts() opts.Callback() end}) rows[name]=row end local progress=progText(name) row:SetText(name..(progress and " ("..progress..")" or "")) end
+	for name,row in pairs(rows) do if row.Visible~=(sel[name]==true) then row:SetVisible(sel[name]==true) end end if opts.AmountBox.Visible~=(#wanted>0) then opts.AmountBox:SetVisible(#wanted>0) end end
+	local default,syncing={},false for name in pairs(sel) do table.insert(default,name) end local function changed(value) if syncing then return end local added for name in pairs(value) do if not sel[name] then added=name end end
+	local want,all=table.clone(value),opts.Everything if all then if added==all or next(want)==nil then want={[all]=true} elseif added then want[all]=nil end syncing=true list:SetValue(want) syncing=false end
+	table.clear(sel) for name in pairs(want) do sel[name]=true end showAmounts() if opts.Callback then opts.Callback(added) end end
+	list=box:AddDropdown(idx,{Text=opts.Name,Values=names(),Default=default,Multi=true,AllowNull=true,Searchable=true,MaxVisibleDropdownItems=12,FormatListValue=function(name) return texts[name] or name end,Callback=changed})
+	--The list is wider than the button, so where the ores spawn fits in it
+	function list:RecalculateListSize(count) count=count or #self.Values local menu,holder,height=self.Menu,self.Container,math.min(count,12)*21 menu.Menu.CanvasSize=UDim2.fromOffset(0,count*21)
+	menu.Menu.ScrollBarThickness=count>12 and 2 or 0 menu:SetSize(function() local room=(Lib.ScreenGui.AbsoluteSize.X-holder.AbsolutePosition.X)/Lib.DPIScale-8
+	return UDim2.fromOffset(math.max(holder.AbsoluteSize.X/Lib.DPIScale,math.min(width,room)),height) end) end
+	--Counts change all the time, so the list is made again whenever it opens
+	local function refresh() local values,longest=names(),"" for _,text in pairs(texts) do if #text>#longest then longest=text end end local measured=Lib:GetTextBounds(longest,Lib.Scheme.Font,14)
+	width=math.max(width,measured+24) if alive then list:SetValues(values) end end list.Menu.Menu:GetPropertyChangedSignal("Visible"):Connect(function() if list.Menu.Menu.Visible then refresh() end end) task.spawn(refresh)
+	box:AddButton({Text="Clear",Tooltip=amounts and "Unticks every ore and empties the amounts." or nil,Func=function() if amounts then table.clear(amounts) for _,row in pairs(rows) do row.Value="" row.Container.Text="" end end
+	list:SetValue({}) end}) showAmounts() return {Update=showAmounts} end
+local function setStatus(text) if UI.status~=text then UI.status=text UI.window:SetFooter("Status: "..text) end end
 --## Routes: checkpoint -> best depth -> sideways tunnel
 local SURFACE_START=Vector3.new(13,1,13)
 local SIDE_LIMIT=2300 local LANE_GAP=12 local routes={} local plan
@@ -569,39 +524,40 @@ local function digRoute(route,go) if route.session~=session then if not enterRou
 	route.trail=route.trail or {} table.insert(route.trail,pos) if #route.trail>4 then table.remove(route.trail,1) end local place=pos if nearBurning then place=session.hold.Position
 	for _,behind in ipairs(route.trail) do if (behind-pos).Magnitude<=24 and not burningOre(behind,BURN_RANGE) then place=behind break end end end session.hold=CFrame.new(place)
 	while lastAdded<started and os.clock()-started<0.3 do task.wait() end end return true end
-local orePicker=Main:AddOrePicker({Name="Ores",Selected=state.ores,Amounts=state.needed,Search=function(query) return searchOres(query,CATS) end,Callback=function(added) selVer=selVer+1
+UI.oreBox=UI.tab.Main:AddLeftGroupbox("Ores","gem") UI.amountBox=UI.tab.Main:AddLeftGroupbox("Amounts needed","hash") UI.farmBox=UI.tab.Main:AddRightGroupbox("Autofarm","pickaxe")
+local orePicker=UI.orePicker(UI.oreBox,"ores",{Name="Ores to mine",Selected=state.ores,Amounts=state.needed,AmountBox=UI.amountBox,Specials=CATS,Callback=function(added) selVer=selVer+1
 	if added and isOre(added) and not canMine(added) then notify("Ore",added.." needs level "..reqLevel(added)..", so autofarm will skip it.") elseif added and isOre(added) and deep.reason(added) then notify("Too deep",deep.reason(added)..", so autofarm will skip it.",10) end end,})
-local levelingBox=Main:AddTickbox({Name="For Leveling",Default=state.leveling,Callback=function(value) if value~=state.leveling then state.leveling=value selVer=selVer+1 end end,})
+local levelingBox=UI.toggle(UI.oreBox,"leveling","For Leveling","Mines the last two ores of the deepest layer your level lets you into.",function() selVer=selVer+1 end,"AddCheckbox")
 --The list under the tickbox, with one line for everything leveling mines
-levelingBox.List=Main:AddLabel("")
-levelingBox.List.LineHeight=1.2 levelingBox.List.Parent.Visible=false
-checklist.box=Main:AddTickbox({Name="From Checklist",Default=state.checklist,Callback=function(value) if value~=state.checklist then state.checklist=value selVer=selVer+1 end end,})
-checklist.list=Main:AddLabel("") checklist.list.LineHeight=1.2 checklist.list.Parent.Visible=false
-local function showLines(list,lines) list.Text=table.concat(lines,"\n") list.Parent.Size=UDim2.new(1,-8,0,#lines*16+12) list.Parent.Visible=true end
+levelingBox.List=UI.oreBox:AddLabel({Text="",DoesWrap=true,Visible=false})
+checklist.box=UI.toggle(UI.oreBox,"checklist","From Checklist","Gets what is missing from the game's own checklist.",function() selVer=selVer+1 end,"AddCheckbox")
+checklist.list=UI.oreBox:AddLabel({Text="",DoesWrap=true,Visible=false})
+--Without lines, the list is hidden
+local function showLines(list,lines) if list.Visible~=(lines~=nil) then list:SetVisible(lines~=nil) end if lines then UI.setText(list,table.concat(lines,"\n")) end end
 --Shows how far along everything on the checklist is, and says so when it's complete
-function checklist.show() if not state.checklist then checklist.list.Parent.Visible=false checklist.working=false return end local missing,complete,blocked={},{},{} for name in pairs(checklist.needed) do
+function checklist.show() if not state.checklist then showLines(checklist.list) checklist.working=false return end local missing,complete,blocked={},{},{} for name in pairs(checklist.needed) do
 	local text=name.." "..checklist.progress(name) if checklist.missing[name] then table.insert(missing,"\u{2022} "..text) elseif checklist.blocked[name] then table.insert(blocked,"\u{2022} "..text.." ("..checklist.blocked[name]..")")
 	else table.insert(complete,"\u{2713} "..text) end end local lines={} for _,group in ipairs({missing,blocked,complete}) do table.sort(group) table.move(group,1,#group,#lines+1,lines) end
 	if #lines==0 then lines[1]="Your checklist is empty. Pin something in the game first." end showLines(checklist.list,lines) if #missing>0 then checklist.working=true elseif checklist.working then
 	checklist.working=false if #blocked>0 then notify("Checklist","Autofarm can't get the rest of your checklist.",12) elseif #complete>0 then notify("Checklist complete","You have everything on your checklist.",12) end end end
 --Shows which ores leveling picked, and says so when a new level changes them
 local shownLeveling
-local function updateLevelingBox() levelingBox.Label.Text="For Leveling"..(state.leveling and leveling.after and "  (after the ores above)" or "") checklist.box.Label.Text="From Checklist"..(state.checklist and next(checklist.missing) and next(targets,nil) and (function() for name,tier in pairs(targets) do if tier==1 and not table.find(CATS,name) then return true end end end)() and "  (after your ores)" or "") if not state.leveling then
-	levelingBox.List.Parent.Visible=false shownLeveling=nil return end local ores=describe(leveling.set) local lines={} for name in pairs(leveling.set) do table.insert(lines,"\u{2022} "..name..(leveling.layer and " ("..leveling.layer..")" or "")) end
+local function updateLevelingBox() levelingBox:SetText("For Leveling"..(state.leveling and leveling.after and " (after ores)" or "")) checklist.box:SetText("From Checklist"..(state.checklist and next(checklist.missing) and next(targets,nil) and (function() for name,tier in pairs(targets) do if tier==1 and not table.find(CATS,name) then return true end end end)() and " (after ores)" or "")) if not state.leveling then
+	showLines(levelingBox.List) shownLeveling=nil return end local ores=describe(leveling.set) local lines={} for name in pairs(leveling.set) do table.insert(lines,"\u{2022} "..name..(leveling.layer and " ("..leveling.layer..")" or "")) end
 	table.sort(lines) for _,cat in ipairs(CATS) do if targets[cat] then table.insert(lines,"\u{2022} "..cat) end end if #lines==0 then lines[1]="Nothing to mine at your level yet" end
 	showLines(levelingBox.List,lines) if shownLeveling and shownLeveling~=ores then notify("Leveling","Autofarm now mines "..ores..".",8) end shownLeveling=ores end
-local farmToggle=Main:AddToggle({Name="Enable Autofarm",Default=state.farming,Callback=function(value) state.farming=value end,})
-Main:AddToggle({Name="Dig at the ore's best layer when none are found",Default=state.dig,Callback=function(value) state.dig=value end,})
-deep.box=Main:AddNumber({Name="Max depth (empty = optimal depth)",Min=10,Default=deep.override,Callback=function(value) deep.override=value local optimal=deep.optimal()
-	if value and optimal and value>optimal then notify("Max depth","Deeper than your optimal depth of "..fmtNum(optimal)..", you mine at a quarter of your power.",10) end end,})
-Main:AddToggle({Name="Dig sideways along X instead of Z",Default=state.digAlongX,Callback=function(value) if value~=state.digAlongX then state.digAlongX=value forgetRoutes() end end,})
-Main:AddToggle({Name="SafeMode (skip ores near players)",Default=state.safeMode,Callback=function(value) state.safeMode=value end,})
-Main:AddToggle({Name="Auto Deposit",Default=state.deposit,Callback=function(value) state.deposit=value local id=newRun("deposit") local last=os.clock() while isCurrent("deposit",id) do
-	if flag("Full") or os.clock()-last>60 then last=os.clock() depositAll() task.wait(2) end task.wait(0.5) end end,})
-Main:AddToggle({Name="Use the medkit when autofarm gets hurt",Default=state.medkit,Callback=function(value) state.medkit=value end,})
-Main:AddToggle({Name="Mine chests during autofarm",Default=state.chests,Callback=function(value) state.chests=value end,})
-Main:AddToggle({Name="Get autofarm going again when it's stuck",Default=state.unstuck,Callback=function(value) state.unstuck=value end,})
-Main:AddToggle({Name="Reset the mine when it's almost used up",Default=state.finish,Callback=function(value) state.finish=value end,})
+local farmToggle=UI.toggle(UI.farmBox,"farming","Enable Autofarm")
+UI.toggle(UI.farmBox,"dig","Dig to the best layer","When none of your ores are uncovered, digs at the depth where they are most common.")
+deep.box=UI.number(UI.farmBox,"maxDepth",{Name="Max depth",Tip="Autofarm doesn't go deeper than this. Leave it empty to use your optimal depth.",Min=10,Digits=6,Default=deep.override,Callback=function(value) deep.override=value local optimal=deep.optimal()
+	if value and optimal and value>optimal then notify("Max depth","Deeper than your optimal depth of "..fmtNum(optimal)..", you mine at a quarter of your power.",10) end end,}).Container
+UI.toggle(UI.farmBox,"digAlongX","Dig along X, not Z","The direction of the sideways tunnels.",function(_,starting) if not starting then forgetRoutes() end end)
+UI.toggle(UI.farmBox,"safeMode","SafeMode","Skips ores near other players.")
+UI.toggle(UI.farmBox,"deposit","Auto Deposit","Deposits when your inventory is full, and every minute.",function(on) if not on then return end local id=newRun("deposit") local last=os.clock() while isCurrent("deposit",id) do
+	if flag("Full") or os.clock()-last>60 then last=os.clock() depositAll() task.wait(2) end task.wait(0.5) end end)
+UI.toggle(UI.farmBox,"medkit","Use the medkit","Heals you when autofarm gets hurt.")
+UI.toggle(UI.farmBox,"chests","Mine chests","Also mines chests during autofarm, and collects what's in them.")
+UI.toggle(UI.farmBox,"unstuck","Restart when stuck","Gets autofarm going again when nothing has been breaking for a while.")
+UI.toggle(UI.farmBox,"finish","Reset a used-up mine","When the mine is almost used up, looks for missed ores and then mines stone until it resets.")
 --nil while there is enough left of the mine, then "sweep", then "stone"
 function finish.phase() local left=finish.remaining() if not state.finish or not left or left>finish.START then if finish.active then finish.reset() end return nil end if not finish.active then
 	finish.active=true notify("The mine is almost used up","Autofarm now looks for missed ores, then mines stone until the mine resets.",12) end if left<=finish.STONE then finish.swept=true end return finish.swept and "stone" or "sweep" end
@@ -626,13 +582,13 @@ local function workerStep() deep.check() local finished=refreshTargets() updateL
 	if flag("Teleporting") or regenerating then setStatus(regenerating and "waiting for the mine to reset" or "waiting for the game to finish moving you") releaseSession() watch.wait(regenerating and "idle" or "move")
 	if regenerating then interrupted=nil table.clear(chests.spots) table.clear(chests.loot) end return 0.5 end if flag("Full") then stopPickaxe() if state.deposit then watch.wait("deposit")
 	setStatus("depositing") return 0.5 end setStatus("inventory full") if state.farming then notify("Autofarm stopped","Your inventory is full. Deposit it or turn on Auto Deposit.",8)
-	farmToggle:Set(false) end endSession() return 1 end if medkit.isNeeded() then setStatus("using the medkit") medkit.use() return 0 end if not recovering and isHurt() then recovering=true
+	farmToggle:SetValue(false) end endSession() return 1 end if medkit.isNeeded() then setStatus("using the medkit") medkit.use() return 0 end if not recovering and isHurt() then recovering=true
 	watch.hurt() end local radiation,most=radNow() if radiation>most*0.4 and (recovering or radiation>=most*(isHazard() and 0.45 or 0.85)) then cooling=true end if recovering and recover() then
 	watch.wait("health",(health())) setStatus(string.format("recovering health (%d of %d)",health())) return 0.25 end if cooling and coolDown() then watch.wait("radiation",-radNow())
 	setStatus(string.format("letting radiation wear off (%d of %d)",radNow())) return 0.25 end watch.waiting=nil if session and session.leftTunnel then session.leftTunnel=nil
 	if finish.route then finish.route.session=nil end for _,route in pairs(routes) do route.session=nil end end if state.farming and not state.leveling and next(targets)==nil and (next(state.ores)~=nil or next(checklist.needed)~=nil) then
 	notify("Autofarm finished",next(state.ores)==nil and "There is nothing left to get from your checklist." or "You have all the ores you asked for: "..describe(state.ores,true)..".",12)
-	farmToggle:Set(false) return 0.2 end local origin=root.Position local targets,version=targets,selVer local farming=state.farming and next(targets)~=nil if plan and (plan.targets~=targets or plan.version~=version) then
+	farmToggle:SetValue(false) return 0.2 end local origin=root.Position local targets,version=targets,selVer local farming=state.farming and next(targets)~=nil if plan and (plan.targets~=targets or plan.version~=version) then
 	plan=nil end local phase=farming and finish.phase() or nil local rare=state.autoRare and nearestRare(origin) or nil local wantsChests=not rare and state.farming and state.chests and phase~="stone"
 	local loot=wantsChests and chests.nearestLoot(origin) or nil local wantsCrates=not rare and farming and targets[ALL_CRATES] and phase~="stone" local chest=not loot and (wantsChests or wantsCrates) and nearestOre(origin,function(name) return (wantsChests and isChest(name)) or (wantsCrates and isCrate(name)) end) or nil
 	local ore=rare or loot or chest if not ore and phase=="sweep" then ore=nearestOre(origin,finish.wants) elseif not ore and farming and not phase then local inTunnel=plan and state.dig and plan.routes[plan.index].tip
@@ -640,13 +596,13 @@ local function workerStep() deep.check() local finished=refreshTargets() updateL
 	local digging=false for name in pairs(targets) do digging=digging or (farming and state.dig and not UNCOVERED_ONLY[name]) end if not ore and not digging and not phase then
 	watch.wait("idle") if farming and state.dig then endSession() setStatus("waiting for "..string.lower(describe(targets)).." to be uncovered") elseif farming then setStatus("no match for "..describe(targets).." yet")
 	stopPickaxe() else endSession() setStatus(state.farming and "tick an ore to mine first" or "watching for rare ores") end return 0.5 end if not ensureSession(root) then notify("Mining stopped","No pickaxe found.")
-	farmToggle:Set(false) return 2 end if chest then chests.tries[chest]=(chests.tries[chest] or 0)+1 if chests.tries[chest]>3 then chests.tries[chest]=nil skipOre(chest,600) return 0 end
+	farmToggle:SetValue(false) return 2 end if chest then chests.tries[chest]=(chests.tries[chest] or 0)+1 if chests.tries[chest]>3 then chests.tries[chest]=nil skipOre(chest,600) return 0 end
 	if isChest(chest.Name) then chests.spots[gridKey(toGrid(orePos(chest)))]=true end end if ore then local progress=targets[ore.Name]==1 and progText(ore.Name) or checklist.progress(ore.Name)
 	setStatus("mining "..ore.Name..(progress and " ("..progress..")" or loot and " from a chest" or "")) mineOre(ore,go) return 0 end if phase then return finish.step(phase,root,go) end
 	local problem,failed if not plan then plan,problem=makePlan(targets,root) end local route=plan.routes[plan.index]
 	if route and not digRoute(route,go) then problem,failed="there was no way to dig from the "..route.start.name.." start",true routes[route.name]=nil if plan then table.remove(plan.routes,plan.index)
 	plan.index,plan.since=1,nil end end if problem then if plan and #plan.routes>0 then notify("Autofarm","Skipping some ores: "..problem..".",10) elseif failed and state.unstuck and watch.tries<3 then
-	plan=nil watch.failed=true return 2 else plan=nil notify("Autofarm stopped","Can't dig: "..problem..".",10) farmToggle:Set(false) end end return 0 end
+	plan=nil watch.failed=true return 2 else plan=nil notify("Autofarm stopped","Can't dig: "..problem..".",10) farmToggle:SetValue(false) end end return 0 end
 function watch.startWorker() watch.worker=task.spawn(function() while alive do local ok,result=pcall(workerStep) if not ok then if not alive then break end warn("[MM2 Utility] Mining error: "..tostring(result))
 	watch.waiting=nil pcall(endSession) result=2 end task.wait(result) end end) end
 watch.startWorker()
@@ -673,7 +629,7 @@ task.spawn(function() local last=os.clock() while alive do task.wait(0.5) local 
 	if not ok and alive then warn("[MM2 Utility] Couldn't restart autofarm: "..tostring(err)) watch.still,watch.waiting,watch.failed,watch.avoid=0,nil,nil,nil if not watch.worker or coroutine.status(watch.worker)=="dead" then
 	watch.startWorker() end end end else watch.still,watch.failed=0,nil end end end)
 --## Ore ESP
-local EspFolder=create("Folder",{Name="EndsMM2UtilityESP"},Gui.Parent)
+local EspFolder=create("Folder",{Name="EndsMM2UtilityESP"},gethui and gethui() or Plr:WaitForChild("PlayerGui"))
 local espItems={}
 local function removeEsp(ore) local item=espItems[ore] if item then espItems[ore]=nil item.box:Destroy() item.tag:Destroy() end end
 local function clearEsp() for ore in pairs(espItems) do removeEsp(ore) end end
@@ -683,38 +639,42 @@ local function addEsp(ore) local def=Ores:FindFirstChild(ore.Name) local oreColo
 	create("UIStroke",{Color=Color3.new(0,0,0),Thickness=1.5},fill) local tag=create("BillboardGui",{Adornee=adornee,Size=UDim2.fromOffset(220,38),StudsOffsetWorldSpace=Vector3.new(0,5,0),
 	SizeOffset=Vector2.new(0,0.5),AlwaysOnTop=true,LightInfluence=0,},EspFolder) local text=create("TextLabel",{Text=ore.Name,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.fromScale(0.5,0),
 	Size=UDim2.new(0,0,1,0),AutomaticSize=Enum.AutomaticSize.X,BackgroundColor3=Color3.fromRGB(15,16,20),BackgroundTransparency=0.25,TextColor3=color:Lerp(Color3.new(1,1,1),0.5),
-	Font=Enum.Font.GothamBold,TextSize=14,},tag) round(text,4) create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},text) espItems[ore]={box=box,tag=tag,text=text} end
+	Font=Enum.Font.GothamBold,TextSize=14,},tag) create("UICorner",{CornerRadius=UDim.new(0,4)},text) create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},text) espItems[ore]={box=box,tag=tag,text=text} end
 local function espAccepts(name) local wanted=state.espOres return wanted[name]==true or (wanted[ANY_RARE]==true and oreRarity(name)~=nil) or (wanted[ALL_CRATES]==true and isCrate(name))
 	or (wanted[ALL_ORES]==true and isOre(name) and (state.espFiller or not FILLER[name])) end
-local espStatus=Esp:AddLabel("ESP is off")
+UI.espBox=UI.tab.ESP:AddLeftGroupbox("Ore ESP","eye")
+UI.toggle(UI.espBox,"esp","Ore ESP","Marks uncovered ores through walls, with their distance and position.",function(on) if not on then clearEsp() UI.setText(UI.espStatus,"ESP is off") end end)
+UI.espStatus=UI.espBox:AddLabel("ESP is off",true)
 local function updateEsp() local camera=workspace.CurrentCamera local origin=camera and camera.CFrame.Position or Vector3.zero local found={} local accepted={} for _,chunk in ipairs(Mine:GetChildren()) do
 	for _,ore in ipairs(chunk:GetChildren()) do local name=ore.Name if accepted[name]==nil then accepted[name]=espAccepts(name) end if accepted[name] and isMinable(ore) and not isPlaced(ore) then
 	table.insert(found,{ore=ore,distance=(orePos(ore)-origin).Magnitude}) end end end table.sort(found,function(a,b) return a.distance<b.distance end) local keep={} for index=1,math.min(#found,ESP_LIMIT) do
 	local ore,dist=found[index].ore,found[index].distance keep[ore]=true if not espItems[ore] then addEsp(ore) end local x,y,z=toGrid(orePos(ore)) espItems[ore].text.Text=string.format("%s [%dm]\nX %d  Y %d  Z %d",ore.Name,dist/6,x,y,z) end
-	for ore in pairs(espItems) do if not keep[ore] then removeEsp(ore) end end if #found>0 then espStatus.Text="Showing "..math.min(#found,ESP_LIMIT).." uncovered: "..describe(state.espOres)
-	else espStatus.Text="None uncovered right now: "..describe(state.espOres) end end
-Esp:AddToggle({Name="Ore ESP",Default=state.esp,Callback=function(value) state.esp=value if not value then clearEsp() espStatus.Text="ESP is off" end end,})
-Esp:AddOrePicker({Name="Show",Selected=state.espOres,Everything=ALL_ORES,Search=function(query) return searchOres(query,{ALL_ORES,ANY_RARE,ALL_CRATES}) end,Callback=function() end,})
-Esp:AddToggle({Name="Include Stone and Cloud in All ores",Default=state.espFiller,Callback=function(value) state.espFiller=value end,})
+	for ore in pairs(espItems) do if not keep[ore] then removeEsp(ore) end end if #found>0 then UI.setText(UI.espStatus,"Showing "..math.min(#found,ESP_LIMIT).." uncovered: "..describe(state.espOres))
+	else UI.setText(UI.espStatus,"None uncovered right now: "..describe(state.espOres)) end end
+UI.showBox=UI.tab.ESP:AddRightGroupbox("Which ores","gem")
+UI.orePicker(UI.showBox,"espOres",{Name="Show",Selected=state.espOres,Everything=ALL_ORES,Specials={ALL_ORES,ANY_RARE,ALL_CRATES}})
+UI.toggle(UI.showBox,"espFiller","Include Stone and Cloud","Counts Stone and Cloud as part of All ores.")
 task.spawn(function() while alive do if state.esp then local ok,err=pcall(updateEsp) if not ok then warn("[MM2 Utility] ESP error: "..tostring(err)) end end task.wait(0.5) end end)
 --## Mined tab
-do local summary=Mined:AddLabel("") Mined:AddButton({Name="Clear the list",Callback=function(label) if label.Text=="Clear the list" then label.Text="Click again to clear the list"
-	task.wait(3) else table.clear(mined.counts) mined.changed=true end label.Text="Clear the list" end,}) local showList=Mined:AddList() local function update() local entries,total,rares={},0,0
-	for name,count in pairs(mined.counts) do local rarity=oreRarity(name) total=total+count rares=rares+(rarity and count or 0) table.insert(entries,{name=name,count=count,rarity=rarity or 0,
-	text=rarity and "\u{2605} "..name.." (1 in "..fmtNum(rarity)..")" or name,side=fmtNum(count),color=rarity and Color3.fromRGB(255,205,70) or nil,}) end table.sort(entries,function(a,b)
+do local box=UI.tab.Mined:AddLeftGroupbox("Mined by autofarm","pickaxe") local summary=box:AddLabel("",true) box:AddButton({Text="Clear the list",DoubleClick=true,Risky=true,Tooltip="Click twice to start counting from zero.",
+	Func=function() table.clear(mined.counts) mined.changed=true end}) local others,rares=box:AddLabel("",true),UI.tab.Mined:AddRightGroupbox("Rare ores","star"):AddLabel("",true) local function update() local entries,total,rareCount={},0,0
+	for name,count in pairs(mined.counts) do local rarity=oreRarity(name) total=total+count rareCount=rareCount+(rarity and count or 0) table.insert(entries,{name=name,count=count,rarity=rarity or 0,}) end table.sort(entries,function(a,b)
 	if a.rarity~=b.rarity then return a.rarity>b.rarity elseif FILLER[a.name]~=FILLER[b.name] then return not FILLER[a.name] elseif a.count~=b.count then return a.count>b.count end return a.name<b.name end)
-	if #entries==0 then entries[1]={text="Nothing mined yet",color=COLORS.muted} end summary.Text="Mined by autofarm: "..fmtNum(total)..(rares>0 and ", "..fmtNum(rares).." rare" or "")
-	showList(entries) end task.spawn(function() while alive do if mined.changed then mined.changed=false update() end task.wait(0.5) end end) end
+	local common,special={},{} for _,entry in ipairs(entries) do if entry.rarity>0 then table.insert(special,"\u{2605} "..entry.name.." (1 in "..fmtNum(entry.rarity).."): "..fmtNum(entry.count)) else
+	table.insert(common,entry.name..": "..fmtNum(entry.count)) end end UI.setText(summary,"Total: "..fmtNum(total)..(rareCount>0 and ", "..fmtNum(rareCount).." rare" or ""))
+	UI.setText(others,#common>0 and table.concat(common,"\n") or "Nothing mined yet") UI.setText(rares,#special>0 and '<font color="#FFCD46">'..table.concat(special,"\n").."</font>" or "None yet") end
+	task.spawn(function() while alive do if mined.changed then mined.changed=false update() end task.wait(0.5) end end) end
 --## Rare ore alerts
 local function rareAlert(ore) local root=getRoot() local where=root and string.format(", %d studs away",(orePos(ore)-root.Position).Magnitude) or "" notify("Rare ore: "..ore.Name,"1 in "..fmtNum(oreRarity(ore.Name))..where,13)
-	local sound=create("Sound",{SoundId=ALERT_SOUND,Volume=3},Gui) sound:Play() task.delay(5,function() sound:Destroy() end) end
+	local sound=create("Sound",{SoundId=ALERT_SOUND,Volume=3},Lib.ScreenGui) sound:Play() task.delay(5,function() sound:Destroy() end) end
 local function checkRare(ore) if not oreRarity(ore.Name) then return end task.wait(0.2) if alive and isMinable(ore) and not isPlaced(ore) and not rareOres[ore] then rareOres[ore]=true
 	rareAlert(ore) end end
 onOreAdded=checkRare for ore in pairs(table.clone(cellOf)) do task.spawn(checkRare,ore) end
 --## Misc tab
-Misc:AddToggle({Name="Auto-collect rare ores when they appear",Default=state.autoRare,Callback=function(value) state.autoRare=value end,})
+UI.miscBox=UI.tab.Misc:AddLeftGroupbox("Extras","sparkles")
+UI.toggle(UI.miscBox,"autoRare","Collect rare ores","Goes to rare ores as soon as they appear, also without autofarm.")
 local Zombies=workspace:FindFirstChild("Zombies")
-Misc:AddToggle({Name="No Zombies",Default=state.noZombies,Callback=function(value) state.noZombies=value if value and Zombies then Zombies:ClearAllChildren() end end,})
+UI.toggle(UI.miscBox,"noZombies","No Zombies","Removes zombies as they appear.",function(on) if on and Zombies then Zombies:ClearAllChildren() end end)
 if Zombies then connect(Zombies.ChildAdded,function(zombie) if state.noZombies then task.wait(0.1) zombie:Destroy() end end) end
 local oldLight
 local function setFullBright(enabled) local atmos=Lighting:FindFirstChildOfClass("Atmosphere") if enabled and not oldLight then oldLight={properties={FogEnd=Lighting.FogEnd,
@@ -722,20 +682,23 @@ local function setFullBright(enabled) local atmos=Lighting:FindFirstChildOfClass
 	if effect:IsA("PostEffect") then oldLight.effects[effect]=effect.Enabled effect.Enabled=false end end elseif not enabled and oldLight then for key,value in pairs(oldLight.properties) do
 	Lighting[key]=value end for effect,wasEnabled in pairs(oldLight.effects) do effect.Enabled=wasEnabled end if atmos and oldLight.density then atmos.Density=oldLight.density end
 	oldLight=nil end end
-Misc:AddToggle({Name="FullBright",Default=state.fullBright,Callback=function(value) state.fullBright=value setFullBright(value) end,})
+UI.toggle(UI.miscBox,"fullBright","FullBright","Lights up the mine and removes the fog.",function(on) setFullBright(on) end)
 connect(RunS.RenderStepped,function() if state.fullBright then Lighting.FogStart=0 Lighting.FogEnd=100000 Lighting.Brightness=2 Lighting.ClockTime=13 Lighting.Ambient=Color3.fromRGB(170,170,170)
 	local atmos=Lighting:FindFirstChildOfClass("Atmosphere") if atmos then atmos.Density=0 end end end)
-Misc:AddButton({Name="Teleport to Ore",Callback=function() local root=getRoot() local ore=root and nearestOre(root.Position,matchesSelection) if ore and not session then root.AssemblyLinearVelocity=Vector3.zero
+UI.miscBox:AddButton({Text="Teleport to Ore",Tooltip="Goes to the nearest uncovered ore you ticked.",Func=function() local root=getRoot() local ore=root and nearestOre(root.Position,matchesSelection) if ore and not session then root.AssemblyLinearVelocity=Vector3.zero
 	root.CFrame=CFrame.new(orePos(ore)+Vector3.new(0,6.2,0)) elseif not ore then notify("Teleport","No match for "..describe(targets).." is uncovered in the mine right now.") end end,})
-Misc:AddButton({Name="Return to Surface",Callback=function() if getRoot() and not session and not flag("Teleporting") then RS.TeleportTo:FireServer("Surface") end end,})
-Misc:AddKeybind({Name="Show/hide menu key"})
+UI.miscBox:AddButton({Text="Return to Surface",Func=function() if getRoot() and not session and not flag("Teleporting") then RS.TeleportTo:FireServer("Surface") end end,})
+do local box=UI.tab.Misc:AddRightGroupbox("Window","settings") local key=saved("menuKey","RightShift") if key=="None" or key=="Unknown" then key="RightShift" end
+	box:AddLabel("Show or hide"):AddKeyPicker("menuKey",{Default=key,DefaultModifiers=saved("menuMods",{}),NoUI=true,Text="Show or hide the menu"}) UI.key=Lib.Options.menuKey Lib.ToggleKeybind=UI.key
+	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and removes the menu. Click twice.",Func=function() Lib:Unload() end}) end
 --## Saving settings and progress
 local function selectionList(set) local names={} for name in pairs(set) do table.insert(names,name) end table.sort(names) return names end
 local lastSaved
-local function saveConfig() local data={holesLeft=finish.remaining() or 0,holes={},maxDepth=deep.override or 0,depthLimit=deep.last or 0,ores=selectionList(state.ores),espOres=selectionList(state.espOres),needed=state.needed,mined=mined.counts,menuKey=menuKey.Name,windowX=Win.AbsolutePosition.X,
-	windowY=Win.AbsolutePosition.Y,windowWidth=winSize.X,windowHeight=winSize.Y,jobId=game.JobId,currentRoute=plan and plan.routes[plan.index] and plan.routes[plan.index].name or savedRouteName,
-	routes=table.clone(oldRoutes),} for key,value in pairs(state) do if type(value)=="boolean" then data[key]=value end end for _,tab in ipairs(tabs) do if tab.page.Visible then
-	data.tab=tab.button.Text end end for name,route in pairs(routes) do if route.tip then data.routes[name]={tip={route.tip.X,route.tip.Y,route.tip.Z},goal=route.goal,limits=route.limits,
+local function saveConfig() local frame,area=UI.window.MainFrame,Lib.ScreenGui.AbsoluteSize local at,size=frame.Position,frame.Size local data={holesLeft=finish.remaining() or 0,holes={},maxDepth=deep.override or 0,depthLimit=deep.last or 0,
+	ores=selectionList(state.ores),espOres=selectionList(state.espOres),needed=state.needed,mined=mined.counts,menuKey=UI.key.Value,menuMods=UI.key.Modifiers,windowX=math.max(math.round(at.X.Scale*area.X+at.X.Offset),0),
+	windowY=math.max(math.round(at.Y.Scale*area.Y+at.Y.Offset),0),menuWidth=size.X.Offset,menuHeight=size.Y.Offset,tab=Lib.ActiveTab and Lib.ActiveTab.Name or "Main",jobId=game.JobId,
+	currentRoute=plan and plan.routes[plan.index] and plan.routes[plan.index].name or savedRouteName,routes=table.clone(oldRoutes),} for key,value in pairs(state) do if type(value)=="boolean" then data[key]=value end end
+	for name,route in pairs(routes) do if route.tip then data.routes[name]={tip={route.tip.X,route.tip.Y,route.tip.Z},goal=route.goal,limits=route.limits,
 	sign=route.sign,phase=route.phase,} end end for _,entry in pairs(mined.holes) do table.insert(data.holes,{entry.cell.X,entry.cell.Y,entry.cell.Z}) end data.left={} for _,entry in pairs(finish.left) do local cell,stand=entry.cell,entry.stand table.insert(data.left,{entry.name,cell.X,cell.Y,cell.Z,math.round(stand.X),math.round(stand.Y),math.round(stand.Z)}) end
 	table.sort(data.left,function(a,b) return a[2]*1e8+a[3]*1e4+a[4]<b[2]*1e8+b[3]*1e4+b[4] end) local text=Http:JSONEncode(data) if text~=lastSaved then writefile(CONFIG_FILE,text)
 	lastSaved=text end end
@@ -744,6 +707,6 @@ task.spawn(function() local warned=false local lastSummary while alive do local 
 --## Unload
 local function unload() if not alive then return end pcall(saveConfig) alive=false for key,value in pairs(state) do if type(value)=="boolean" then state[key]=false end end
 	for _,conn in ipairs(connections) do conn:Disconnect() end for _,watchers in pairs(chunkWatchers) do for _,conn in ipairs(watchers) do conn:Disconnect() end end pcall(endSession)
-	setFullBright(false) clearEsp() EspFolder:Destroy() Gui:Destroy() env.EndsMM2UtilityUnload=nil end
-env.EndsMM2UtilityUnload=unload CloseButton.MouseButton1Click:Connect(unload) notify("End's MM2 Utility","Press "..menuKey.Name.." to show or hide the menu.",6)
+	setFullBright(false) clearEsp() EspFolder:Destroy() if not Lib.Unloaded then Lib:Unload() end env.EndsMM2UtilityUnload=nil end
+env.EndsMM2UtilityUnload=unload Lib:OnUnload(unload) notify("End's MM2 Utility","Press "..UI.key.DisplayValue.." to show or hide the menu.",6)
 print("[MM2 Utility] Loaded")
