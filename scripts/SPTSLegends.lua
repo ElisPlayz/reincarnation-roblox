@@ -418,9 +418,10 @@ function stopTraining() S.status="Leaving the training zone" activeUntil=0 bindC
 end
 --## races
 --A roll spends Roll Tokens and adds a stack to a random race, up to that race's limit. The player has one attribute per race id holding its stacks, and
---RaceMultiplier is 1 plus every stack's bonus. RollRace is sent without arguments, which hasn't been seen working yet, so a roll only counts once a token is spent.
+--RaceMultiplier is 1 plus every stack's bonus. RollRace takes no arguments (the game's Roll button sends the same). The server takes one roll per 0.77s,
+--counting the game's auto roll, and ignores the rest: rolling beside the auto roll is no faster. A roll counts once a token is spent.
 S.races,S.rolled=false,0 --rolled: tokens spent this session
-do local RACES={} local ok,data=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.RacesData) end)
+do local ROLL_TIME=0.77 local RACES={} local ok,data=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.RacesData) end)
 if ok and type(data)=="table" then for id,race in pairs(data) do if type(id)=="string" and type(race)=="table" then
 	RACES[#RACES+1]={id=id,name=tostring(race.DisplayName or id),chance=tonumber(race.Chance) or 0,max=tonumber(race.MaxStacks) or math.huge,new=0} end end end
 table.sort(RACES,function(a,b) if a.chance~=b.chance then return a.chance<b.chance end return a.name<b.name end) --rarest first
@@ -432,20 +433,24 @@ Lib:GiveSignal(lp:GetAttributeChangedSignal("RollTokens"):Connect(function() loc
 --The chance, in percent, that a roll gives a race that isn't full yet.
 local function useful() local sum=0 for _,race in ipairs(RACES) do if number(race.id)<race.max then sum=sum+race.chance end end return sum end
 --One roll if it's time for one. Waits longer after each roll the game doesn't take.
-function S.rollStep() if not S.races then S.rollNote,fails,rollAt="Off",0,0 return end local remote=Remotes:FindFirstChild("RollRace")
+function S.rollStep() local auto=lp:GetAttribute("AutoRaceEnabled")==true and os.clock()-othersAt<5
+	if not S.races then S.rollNote,fails,rollAt=auto and number("RollTokens")>=1 and "The game's auto roll is rolling" or "Off",0,0 return end local remote=Remotes:FindFirstChild("RollRace")
 	if not remote then S.rollNote="The game's roll request is gone" return end if #RACES>0 and useful()<=0 then S.rollNote="Every race is full" return end
 	if number("RollTokens")<1 then S.rollNote,fails,rollAt="Waiting for Roll Tokens",0,0 return end if os.clock()<rollAt then return end
 	--The game's auto roll goes first. This steps in when tokens are left lying around.
-	if lp:GetAttribute("AutoRaceEnabled")==true and os.clock()-othersAt<5 then S.rollNote="Left to the game's auto roll" return end
+	if auto then S.rollNote="Left to the game's auto roll" return end
 	local before,t=spentAt,os.clock() rolling=true remote:FireServer() while spentAt==before and os.clock()-t<3 and not S.dead do task.wait() end rolling=false
-	if spentAt~=before then fails,rollAt,S.rollNote=0,os.clock()+0.5,"Rolling" return end
+	if spentAt~=before then fails,rollAt,S.rollNote=0,t+ROLL_TIME,"Rolling" return end
 	fails=fails+1 local wait=({5,15,60})[math.min(fails,3)] rollAt=os.clock()+wait S.rollNote=("The game didn't take the roll, next try in %d seconds"):format(wait) end
 --What the window shows. new: stacks gained since the script started, also from the game's auto roll.
 function S.raceText() local lines={} local loaded=lp:GetAttribute("RaceMultiplier")~=nil for _,race in ipairs(RACES) do local count=number(race.id) if loaded then
 	race.new=race.new+math.max(count-(race.count or count),0) race.count=count end
 	lines[#lines+1]=("%s: %d%s, %g%%%s"):format(race.name,count,race.max==math.huge and "" or count>=race.max and " (full)" or " of "..race.max,race.chance,race.new>0 and ", +"..race.new.." new" or "") end
 	return #lines>0 and table.concat(lines,"\n") or "The race list didn't load" end
-function S.rollText() return ("%s\nRoll Tokens: %s\nSpent this session: %s\nGame's auto roll: %s\nBonus from races: x%g%s"):format(S.rollNote or "Off",short(number("RollTokens")),short(S.rolled),
+--How long the tokens last at the fastest speed the game allows.
+local function timeLeft() local s=number("RollTokens")*ROLL_TIME if s<60 then return "under a minute" end if s<3600 then return ("%d min"):format(math.floor(s/60)) end
+	return s<86400 and ("%.1f hours"):format(s/3600) or ("%.1f days"):format(s/86400) end
+function S.rollText() return ("%s\nRoll Tokens: %s\nTime to use them: %s\nSpent this session: %s\nGame's auto roll: %s\nBonus from races: x%g%s"):format(S.rollNote or "Off",short(number("RollTokens")),timeLeft(),short(S.rolled),
 	lp:GetAttribute("AutoRaceEnabled")==true and "on" or "off",number("RaceMultiplier"),#RACES>0 and ("\nChance a roll still helps: %.3g%%"):format(useful()) or "") end
 end
 --## server monitor
