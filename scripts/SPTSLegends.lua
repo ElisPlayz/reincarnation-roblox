@@ -1,7 +1,7 @@
---SPTS: Legends script (GameId 10148882036): orb collector, merchant, death training, player stats, Discord. COMPACT: edit this file directly.
+--SPTS: Legends script (GameId 10148882036): orb collector, merchant, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch races discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
@@ -11,10 +11,10 @@
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
 -- hop also waits while S.seenAt(where you are or where you're going), so it can take long. S.pausedAt is the last time it waited.
 -- Check alive() after anything that waits; call bindCharacter() first. Judge death with isDead, not Health. Buying sends one request, never retried blindly.
---GAME: remotes in RS.RemoteEvents: UseSkill(name,pos) RefreshCharacter BuyMerchantItem(id) OpenMerchantShop MerchantShopData. Stats are attributes on the Player.
+--GAME: remotes in RS.RemoteEvents: UseSkill(name,pos) RefreshCharacter BuyMerchantItem(id) OpenMerchantShop MerchantShopData RollRace. Stats are attributes on the Player.
 -- Teleport: under 5000 studs, 0.5s cooldown, lands on the roof if the spot is occupied. Invisibility is a toggle; the character gets the tag "Invisibility".
 -- Orbs: workspace.SoulOrbs. Merchant: workspace.TravelingMerchant, 20 minutes. Zones: workspace.Main.TrainingAreasHitBoxes.BT (also PS, FS), attributes
--- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer. RS.Modules.Data has the game's tables (FusionData, MerchantItems).
+-- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer. RS.Modules.Data has the game's tables (FusionData, MerchantItems, RacesData).
 --FILES in the executor's workspace: SPTSSouls_config.json, _webhook.txt (secret, never print it or put it here), _status.txt, _alerts.txt, _Obsidian_<commit>.lua (the library, downloaded once).
 local MAX_HOP=4800 --the skill's limit is 5000 studs
 local SWEEP_PAUSE={15,45} --random wait between auto sweeps, seconds
@@ -416,6 +416,38 @@ function stopTraining() S.status="Leaving the training zone" activeUntil=0 bindC
 	S.status=back and "Training done" or "Training stopped, couldn't return"
 	S.trainFrom,S.zone,S.turn,trainHome,trainSpot,trainedLife,lifeStart=nil,nil,nil,nil,nil,false,nil table.clear(skipped) table.clear(hasFloor) end
 end
+--## races
+--A roll spends Roll Tokens and adds a stack to a random race, up to that race's limit. The player has one attribute per race id holding its stacks, and
+--RaceMultiplier is 1 plus every stack's bonus. RollRace is sent without arguments, which hasn't been seen working yet, so a roll only counts once a token is spent.
+S.races,S.rolled=false,0 --rolled: tokens spent this session
+do local RACES={} local ok,data=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.RacesData) end)
+if ok and type(data)=="table" then for id,race in pairs(data) do if type(id)=="string" and type(race)=="table" then
+	RACES[#RACES+1]={id=id,name=tostring(race.DisplayName or id),chance=tonumber(race.Chance) or 0,max=tonumber(race.MaxStacks) or math.huge,new=0} end end end
+table.sort(RACES,function(a,b) if a.chance~=b.chance then return a.chance<b.chance end return a.name<b.name end) --rarest first
+local function number(attribute) return tonumber(lp:GetAttribute(attribute)) or 0 end
+--othersAt: the last time tokens arrived or were spent by something else, such as the game's own auto roll.
+local last,spentAt,othersAt,rolling,rollAt,fails=number("RollTokens"),0,os.clock(),false,0,0
+Lib:GiveSignal(lp:GetAttributeChangedSignal("RollTokens"):Connect(function() local now=number("RollTokens") if now<last then S.rolled=S.rolled+last-now spentAt=os.clock() end
+	if not rolling and (now<last or last<1) then othersAt=os.clock() end last=now end))
+--The chance, in percent, that a roll gives a race that isn't full yet.
+local function useful() local sum=0 for _,race in ipairs(RACES) do if number(race.id)<race.max then sum=sum+race.chance end end return sum end
+--One roll if it's time for one. Waits longer after each roll the game doesn't take.
+function S.rollStep() if not S.races then S.rollNote,fails,rollAt="Off",0,0 return end local remote=Remotes:FindFirstChild("RollRace")
+	if not remote then S.rollNote="The game's roll request is gone" return end if #RACES>0 and useful()<=0 then S.rollNote="Every race is full" return end
+	if number("RollTokens")<1 then S.rollNote,fails,rollAt="Waiting for Roll Tokens",0,0 return end if os.clock()<rollAt then return end
+	--The game's auto roll goes first. This steps in when tokens are left lying around.
+	if lp:GetAttribute("AutoRaceEnabled")==true and os.clock()-othersAt<5 then S.rollNote="Left to the game's auto roll" return end
+	local before,t=spentAt,os.clock() rolling=true remote:FireServer() while spentAt==before and os.clock()-t<3 and not S.dead do task.wait() end rolling=false
+	if spentAt~=before then fails,rollAt,S.rollNote=0,os.clock()+0.5,"Rolling" return end
+	fails=fails+1 local wait=({5,15,60})[math.min(fails,3)] rollAt=os.clock()+wait S.rollNote=("The game didn't take the roll, next try in %d seconds"):format(wait) end
+--What the window shows. new: stacks gained since the script started, also from the game's auto roll.
+function S.raceText() local lines={} local loaded=lp:GetAttribute("RaceMultiplier")~=nil for _,race in ipairs(RACES) do local count=number(race.id) if loaded then
+	race.new=race.new+math.max(count-(race.count or count),0) race.count=count end
+	lines[#lines+1]=("%s: %d%s, %g%%%s"):format(race.name,count,race.max==math.huge and "" or count>=race.max and " (full)" or " of "..race.max,race.chance,race.new>0 and ", +"..race.new.." new" or "") end
+	return #lines>0 and table.concat(lines,"\n") or "The race list didn't load" end
+function S.rollText() return ("%s\nRoll Tokens: %s\nSpent this session: %s\nGame's auto roll: %s\nBonus from races: x%g%s"):format(S.rollNote or "Off",short(number("RollTokens")),short(S.rolled),
+	lp:GetAttribute("AutoRaceEnabled")==true and "on" or "off",number("RaceMultiplier"),#RACES>0 and ("\nChance a roll still helps: %.3g%%"):format(useful()) or "") end
+end
 --## server monitor
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
 local STATUS_FILE="SPTSSouls_status.txt" local STATUS_EVERY=60 --seconds between updates
@@ -463,7 +495,7 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","discord","server"}
+local CONFIG_FILE="SPTSSouls_config.json" local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
 function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
@@ -490,6 +522,7 @@ S.lib,S.window=Lib,Window
 local tab,ui={},{}
 tab.Training=Window:AddTab("Training","dumbbell")
 tab.Orbs=Window:AddTab("Orbs","gem")
+tab.Races=Window:AddTab("Races","dices")
 S.playersPage,tab.Players=Window:AddCustomTab("Players","users")
 tab.Discord=Window:AddTab("Discord","bell")
 tab.Settings=Window:AddTab("Settings","settings")
@@ -539,6 +572,9 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=buyChoices(),Default=S.buy,Tooltip="Bought by itself when the merchant is here and you have enough Souls. The list and prices come from the game.",
 	FormatListValue=function(choice) return buyLabel(choice) end,FormatDisplayValue=function(choice) return buyLabel(choice,true) end,
 	Callback=function(choice) if not choice or S.buy==choice then return end S.buy,S.note,S.tries,S.retryAt=choice,nil,0,0 S.save() end}) ui.price=box:AddLabel("",true) end
+do local box=group(tab.Races,"Left","Rolling","dices")
+	toggle(box,"races","Roll races","Spends your Roll Tokens on race rolls as they come in. If the game's own auto roll is on, that goes first.") ui.rolls=box:AddLabel("",true)
+	ui.races=group(tab.Races,"Right","Your races","users"):AddLabel("",true) end
 do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
@@ -611,6 +647,7 @@ local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key
 	S.x,S.y,S.w,S.h=at.X.Scale*area.X+at.X.Offset,at.Y.Scale*area.Y+at.Y.Offset,size.X.Offset,size.Y.Offset S.save() end
 	local orbs,counts=getOrbs(),{} for _,orb in ipairs(orbs) do counts[orb.Name]=(counts[orb.Name] or 0)+1 row(orb.Name) end
 	for name,line in pairs(rows) do setText(line,("%s: %d up, %d got"):format(kindName(name),counts[name] or 0,S.got[name] or 0)) end setText(ui.total,("%d orbs"):format(#orbs))
+	setText(ui.rolls,S.rollText()) setText(ui.races,S.raceText())
 	setText(ui.once,S.busy and "Stop and return" or "Collect once")
 	local active=S.trainFrom~=nil setText(ui.zone,not active and "Not training" or S.zone and ("Zone: %s %s%s"):format(S.zone.kind,S.zone.name,S.zone.safe and "" or " (deadly)") or "On the ground")
 	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
@@ -638,6 +675,8 @@ task.spawn(function()
 	S.status=S.auto and ("%s, next in %ds"):format(result,math.max(math.ceil(wake-os.clock()),0)) or result end if S.hold then pcall(holdStep) end task.wait(0.1) end end
 	--Closing the window mid-training must not leave you in a lethal zone.
 	if S.trainFrom then S.stop=false pcall(stopTraining) end S.finished=true end)
+--Rolling races doesn't move the player, so it runs beside everything else.
+task.spawn(function() local failed=false while not S.dead do local ok,err=pcall(S.rollStep) if not ok and not failed then failed=true warn("[Races] "..tostring(err)) end task.wait(0.2) end end)
 --Every 10 seconds: if you're dead, respawn you.
 task.spawn(function() while not S.dead do local t=os.clock() while os.clock()-t<ALIVE_CHECK and not S.dead do task.wait(0.5) end
 	if not S.dead and S.respawn and not training() and isDead(lp.Character) then local ok=respawn()
