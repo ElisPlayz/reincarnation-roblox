@@ -3,7 +3,7 @@
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
 --STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk respawn invisible watch discord server. Choices: pattern buy(index in BUYS) tab x y w h key(shows or hides the window) minutes.
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
---ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
+--ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
 --RULES: Luau allows 200 locals in the main chunk and about 130 are used, so put new things in S or a do...end block.
@@ -428,11 +428,26 @@ S.playersPage,tab.Players=Window:AddCustomTab("Players","users")
 tab.Discord=Window:AddTab("Discord","bell")
 tab.Settings=Window:AddTab("Settings","settings")
 if tab[S.tab] then tab[S.tab]:Show() end
+--Keeps a label readable at any window size: it wraps, and shrinks only when a single word is wider than the label. resized(height) runs after each fit.
+local function fitText(label,resized) local base,busy,again=label.TextSize,false,false label.TextWrapped=true
+	local function measure() local width=math.floor(label.AbsoluteSize.X/Lib.DPIScale)-1 if width<10 then return end local longest=1
+	for word in label.Text:gmatch("%S+") do longest=math.max(longest,(Lib:GetTextBounds(word,label.FontFace,base))) end
+	label.TextSize=math.clamp(math.floor(base*width/longest),8,base) local _,height=Lib:GetTextBounds(label.Text,label.FontFace,label.TextSize,width) resized(height) end
+	--Measuring waits, so a change that arrives meanwhile is handled right after.
+	local function fit() if busy then again=true return end busy=true repeat again=false pcall(measure) until not again or Lib.Unloaded busy=false end
+	label:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit) task.spawn(fit) end
+--A titled box on a tab. side: "Left" or "Right". The library doesn't make room for a longer title by itself.
+local function group(page,side,name,icon) local box=page["Add"..side.."Groupbox"](page,name,icon) for _,label in ipairs(box.Holder:GetDescendants()) do
+	if label:IsA("TextLabel") and label.Text==name then fitText(label,function() end) label:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	task.defer(function() if not Lib.Unloaded then box:Resize(true) end end) end) break end end return box end
 --A switch for S[key]. extra: more options for the library.
 local function toggle(box,key,text,tip,extra) local info={Text=text,Tooltip=tip,Default=S[key],Callback=function(on) if S[key]==on then return end S[key]=on
-	if key=="auto" and not on and S.busy then S.stop=true end S.save() end} for k,v in pairs(extra or {}) do info[k]=v end ui[key]=box:AddToggle(key,info) end
+	if key=="auto" and not on and S.busy then S.stop=true end S.save() end} for k,v in pairs(extra or {}) do info[k]=v end local new=box:AddToggle(key,info) ui[key]=new
+	--The library gives a switch one line of text, so taller text needs a taller row, with the switch in the middle.
+	for _,part in ipairs(new.Holder:GetChildren()) do if part:IsA("Frame") then part.AnchorPoint,part.Position=Vector2.new(1,0.5),UDim2.fromScale(1,0.5) end end
+	fitText(new.TextLabel,function(height) new.Holder.Size=UDim2.new(1,0,0,math.max(18,height+2)) end) end
 local function setText(label,text) if label.Text~=text then label:SetText(text) end end
-do local box=tab.Training:AddLeftGroupbox("Stats to train","dumbbell")
+do local box=group(tab.Training,"Left","Stats to train","dumbbell")
 	toggle(box,"bt","Body Toughness","Trains in the best zone that can't kill you.")
 	toggle(box,"train","Death training","Trains Body Toughness in the fastest zone for you, even one that kills you, and comes back each time.")
 	toggle(box,"fs","Fist Strength","Trains in the best zone for your level.")
@@ -442,28 +457,28 @@ do local box=tab.Training:AddLeftGroupbox("Stats to train","dumbbell")
 	box:AddSlider("minutes",{Text="Time per stat",Default=S.minutes,Min=1,Max=60,Rounding=0,Suffix=" min",Tooltip="Each zone stat gets this long before moving to the next one.",
 	Callback=function(n) if S.minutes==n then return end S.minutes=n S.changedAt=os.clock() end})
 	toggle(box,"afk","AFK move every 15 minutes","Teleports about 100 studs, staying in the same training zone.")
-	box=tab.Training:AddRightGroupbox("Progress","trending-up") ui.zone=box:AddLabel("",true) ui.gains=box:AddLabel("",true) ui.deaths=box:AddLabel("") ui.move=box:AddLabel("")
-	box=tab.Training:AddRightGroupbox("Respawning","heart")
+	box=group(tab.Training,"Right","Progress","trending-up") ui.zone=box:AddLabel("",true) ui.gains=box:AddLabel("",true) ui.deaths=box:AddLabel("",true) ui.move=box:AddLabel("",true)
+	box=group(tab.Training,"Right","Respawning","heart")
 	toggle(box,"respawn","Auto respawn","Checks every 10 seconds and respawns you if you're dead.")
 	toggle(box,"invisible","Invisible on respawn","Uses the Invisibility skill each time you respawn.") end
-do local box=tab.Orbs:AddLeftGroupbox("Collecting","magnet")
+do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	toggle(box,"auto","Auto collect","Collects every orb, waits 15 to 45 seconds, then goes again.")
 	ui.pattern=box:AddDropdown("pattern",{Text="Pattern",Values=table.clone(PATTERN_ORDER),Default=S.pattern,Tooltip="The order orbs are taken in, and the wait after each one.",
 	FormatValue=function(name) local info=PATTERNS[name] return ("%s (%s)"):format(name,info and info.label or "timers vary") end,
 	Callback=function(name) if not name or S.pattern==name then return end S.pattern=name S.save() end})
 	ui.once=box:AddButton({Text="Collect once",Func=function() if S.busy then S.auto,S.stop=false,true S.save() else S.once=true end end})
-	ui.orbs=tab.Orbs:AddLeftGroupbox("On the map","map") ui.total=ui.orbs:AddLabel("")
-	box=tab.Orbs:AddRightGroupbox("Merchant","store") ui.merchant=box:AddLabel("Away",true)
+	ui.orbs=group(tab.Orbs,"Left","On the map","map") ui.total=ui.orbs:AddLabel("",true)
+	box=group(tab.Orbs,"Right","Merchant","store") ui.merchant=box:AddLabel("Away",true)
 	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys the item below, once per visit.")
 	local names={} for i,buy in ipairs(BUYS) do names[i]=buy.name end
 	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=names,Default=BUYS[S.buy].name,Tooltip="Bought by itself when the merchant is here and you have enough Souls.",
 	Callback=function(name) local i=table.find(names,name) if not i or S.buy==i then return end S.buy=i S.save() end}) ui.price=box:AddLabel("",true) end
-do local box=tab.Discord:AddLeftGroupbox("Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
+do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
 	if not webhook then box:AddLabel("Put your webhook link in "..WEBHOOK_FILE.." in the executor's workspace folder, then run the script again.",true) end end
-do local box=tab.Settings:AddLeftGroupbox("Window","settings")
-	box:AddLabel("Show or hide"):AddKeyPicker("MenuKeybind",{Default=S.key,NoUI=true,Text="Show or hide the window"}) local picker=Lib.Options.MenuKeybind
+do local box=group(tab.Settings,"Left","Window","settings")
+	box:AddLabel("Shows or hides the window:",true) box:AddLabel("Key"):AddKeyPicker("MenuKeybind",{Default=S.key,NoUI=true,Text="Show or hide the window"}) local picker=Lib.Options.MenuKeybind
 	Lib.ToggleKeybind=picker picker:OnChanged(function() if S.key~=picker.Value then S.key=picker.Value S.save() end end)
 	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and brings you back. Click twice.",Func=function() S.close() end}) end
 --One line per kind of orb, added when that kind is first seen.
