@@ -1,7 +1,7 @@
 --SPTS: Legends script (GameId 10148882036): orb collector, merchant, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch races discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI, which makes it ui.x, so give no other element that name. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
@@ -459,6 +459,37 @@ local function timeLeft() local s=number("RollTokens")*ROLL_TIME if s<60 then re
 function S.rollText() return ("%s\nRoll Tokens: %s\nTime to use them: %s\nSpent this session: %s\nGame's auto roll: %s\nBonus from races: x%g%s"):format(S.rollNote or "Off",short(number("RollTokens")),timeLeft(),short(S.rolled),
 	lp:GetAttribute("AutoRaceEnabled")==true and "on" or "off",number("RaceMultiplier"),#RACES>0 and ("\nChance a roll still helps: %.3g%%"):format(useful()) or "") end
 end
+--## players on screen
+--The game doesn't use streaming, so every character is loaded wherever it is, invisible ones too.
+--A tag through walls on each player: name, distance and place. Red: more Total Power than you, green: less, accent colour: your squad.
+S.esp=true
+do local KINDS={BT="Body Toughness",FS="Fist Strength",PS="Psychic Power"}
+local LANDMARKS={Flag="the Fort",SoulFlag="the Soul flag",TPMFlag="the TPM flag",Overseer="the Overseer",TravelingMerchant="the merchant"}
+function S.rootOf(p) local model=p.Character return model and model:FindFirstChild("HumanoidRootPart") end
+--Where a position is, in words: the closest training zone or landmark.
+function S.placeOf(at) local best,name=math.huge,nil local function consider(d,label) if d<best then best,name=d,label end end local main=workspace:FindFirstChild("Main")
+	local boxes=main and main:FindFirstChild("TrainingAreasHitBoxes") for kind,label in pairs(KINDS) do local folder=boxes and boxes:FindFirstChild(kind)
+	for _,part in ipairs(folder and folder:GetChildren() or {}) do if part:IsA("BasePart") then local q,half=part.CFrame:PointToObjectSpace(at),part.Size/2
+	consider(Vector3.new(math.max(math.abs(q.X)-half.X,0),math.max(math.abs(q.Y)-half.Y,0),math.max(math.abs(q.Z)-half.Z,0)).Magnitude,label.." zone "..part.Name:match("^%s*(.-)%s*$")) end end end
+	for object,label in pairs(LANDMARKS) do local model=workspace:FindFirstChild(object) if model and model:IsA("PVInstance") then consider(math.max((model:GetPivot().Position-at).Magnitude-30,0),label) end end
+	local spawn=main and main:FindFirstChild("SpawnLocation") if spawn then consider(math.max((spawn.Position-at).Magnitude-60,0),"the spawn") end
+	if best<=5 then return "At "..name end if best<=400 then return "Near "..name end return at.Y>1500 and "High in the sky" or "Out in the open" end
+--Distance and place, e.g. "658 studs, near the Fort". Just the place for yourself.
+function S.whereIs(p) local at,me=S.rootOf(p),S.rootOf(lp) if not at then return "Not spawned" end local place=S.placeOf(at.Position) if p==lp or not me then return place end
+	return ("%s studs, %s"):format(short((at.Position-me.Position).Magnitude),place:sub(1,1):lower()..place:sub(2)) end
+local tags,holder={},nil local function clear(p) local tag=tags[p] if tag then tag.gui:Destroy() tag.glow:Destroy() tags[p]=nil end end
+local function colorOf(p) local gang=p:GetAttribute("Gang") if type(gang)=="string" and gang~="" and gang~="None" and gang==lp:GetAttribute("Gang") then return Lib.Scheme.AccentColor end
+	return (tonumber(p:GetAttribute("TotalPower")) or 0)>level("TotalPower") and Color3.fromRGB(255,95,95) or Color3.fromRGB(110,230,130) end
+local function addTag(p,at) if not holder then holder=Instance.new("Folder") holder.Name="SPTSPlayers" holder.Parent=gethui and gethui() or game:GetService("CoreGui") end
+	local gui=Instance.new("BillboardGui") gui.Adornee,gui.AlwaysOnTop,gui.ResetOnSpawn,gui.Size,gui.StudsOffsetWorldSpace=at,true,false,UDim2.fromOffset(280,34),Vector3.new(0,5,0)
+	local text=Instance.new("TextLabel") text.BackgroundTransparency,text.Size,text.FontFace,text.TextSize,text.TextStrokeTransparency=1,UDim2.fromScale(1,1),Lib.Scheme.Font,13,0.4 text.Parent=gui
+	local glow=Instance.new("Highlight") glow.Adornee,glow.FillTransparency,glow.OutlineTransparency,glow.DepthMode=p.Character,0.75,0.2,Enum.HighlightDepthMode.AlwaysOnTop
+	gui.Parent,glow.Parent=holder,holder tags[p]={gui=gui,glow=glow,text=text,at=at} return tags[p] end
+function S.espStep() for p,tag in pairs(tags) do if S.dead or not S.esp or p.Parent~=Players or S.rootOf(p)~=tag.at then clear(p) end end
+	if S.dead then if holder then holder:Destroy() holder=nil end return end if not S.esp then return end
+	for _,p in ipairs(Players:GetPlayers()) do local at=p~=lp and S.rootOf(p) if at then local tag=tags[p] or addTag(p,at) local color=colorOf(p)
+	tag.text.Text=p.DisplayName.."\n"..S.whereIs(p) tag.text.TextColor3,tag.glow.FillColor,tag.glow.OutlineColor=color,color,color end end end
+end
 --## server monitor
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
 local STATUS_FILE=S.file("status","txt",true) local STATUS_EVERY=60 --seconds between updates
@@ -506,7 +537,7 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","discord","server"}
+local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","esp","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
 function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
@@ -606,7 +637,7 @@ row("SoulOrb")
 row("RareSoulOrb")
 --Every player's stats as a card, strongest first. A wider window fits more columns.
 local updatePlayers
-do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
+do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
 	local function new(class,props,parent) local o=Instance.new(class) for k,v in pairs(props) do o[k]=v end o.Parent=parent return o end
 	local function label(props,parent) local base={BackgroundTransparency=1,FontFace=scheme.Font,TextSize=13,TextColor3=scheme.FontColor,TextXAlignment=Enum.TextXAlignment.Left,
 	TextTruncate=Enum.TextTruncate.AtEnd} for k,v in pairs(props) do base[k]=v end return new("TextLabel",base,parent) end
@@ -618,9 +649,18 @@ do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Form
 	{"Rank","Rank",plain},{"Fusion","FusionTier",function(n) local tier=okFusion and FusionData[n] return tier and tier.Name and tostring(tier.Name) or plain(n) end},
 	{"Kills",function(p) return (p:GetAttribute("HeroKills") or 0)+(p:GetAttribute("VillainKills") or 0)+(p:GetAttribute("InnocentKills") or 0)
 	end,plain},{"Survived","SurviveTime",duration},{"Played","Playtime",duration},}
-	local page=new("ScrollingFrame",{Name="Cards",Position=UDim2.fromOffset(6,6),Size=UDim2.new(1,-12,1,-12),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),
+	local page=new("ScrollingFrame",{Name="Cards",Position=UDim2.fromOffset(6,52),Size=UDim2.new(1,-12,1,-58),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),
 	AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollingDirection=Enum.ScrollingDirection.Y,ScrollBarThickness=4,ScrollBarImageColor3=scheme.OutlineColor,
 	VerticalScrollBarInset=Enum.ScrollBarInset.ScrollBar},S.playersPage) new("UIListLayout",{SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)},page)
+	--The switch for the tags. The library's own switches only fit its normal tabs, so this one has the same Value and SetValue.
+	local bar=new("TextButton",{Name="ShowOnScreen",Text="",AutoButtonColor=false,Position=UDim2.fromOffset(7,6),Size=UDim2.new(1,-16,0,40),BackgroundColor3=scheme.MainColor,BorderSizePixel=0},S.playersPage)
+	new("UICorner",{CornerRadius=UDim.new(0,Lib.CornerRadius)},bar) local edge=new("UIStroke",{Color=scheme.OutlineColor},bar)
+	label({Position=UDim2.fromOffset(10,3),Size=UDim2.new(1,-60,0,18),TextSize=14,Text="Show players through walls"},bar)
+	label({Position=UDim2.fromOffset(10,20),Size=UDim2.new(1,-60,0,16),TextSize=12,TextTransparency=0.4,Text="Red: stronger, green: weaker, purple: squad"},bar)
+	local state=label({Position=UDim2.new(1,-50,0,0),Size=UDim2.new(0,40,1,0),TextSize=14,TextXAlignment=Enum.TextXAlignment.Right},bar)
+	ui.esp={SetValue=function(self,value) self.Value=value state.Text,state.TextColor3=value and "On" or "Off",value and scheme.AccentColor or scheme.FontColor
+	edge.Color=value and scheme.AccentColor or scheme.OutlineColor end} ui.esp:SetValue(S.esp)
+	bar.MouseButton1Click:Connect(function() S.esp=not S.esp ui.esp:SetValue(S.esp) S.save() end)
 	--Room for the card outlines, which would be cut off at the edge.
 	new("UIPadding",{PaddingTop=UDim.new(0,1),PaddingBottom=UDim.new(0,1),PaddingLeft=UDim.new(0,1),PaddingRight=UDim.new(0,3)},page)
 	local cards,columns={},0 local function arrange(card)
@@ -630,7 +670,7 @@ do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Form
 	local function addCard(p) local card={cells={},values={}} card.frame=new("Frame",{Name=p.Name,BackgroundColor3=scheme.BackgroundColor,BorderSizePixel=0},page)
 	new("UICorner",{CornerRadius=UDim.new(0,Lib.CornerRadius)},card.frame) new("UIStroke",{Color=p==lp and scheme.AccentColor or scheme.OutlineColor},card.frame)
 	label({Position=UDim2.fromOffset(10,5),Size=UDim2.new(1,-120,0,20),TextSize=14,Text=(p.DisplayName==p.Name and p.Name or p.DisplayName.." @"..p.Name)
-	..(p==lp and " (you)" or "")},card.frame) card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
+	..(p==lp and " (you)" or "")},card.frame) card.where=label({Position=UDim2.fromOffset(10,25),Size=UDim2.new(1,-20,0,18),TextColor3=scheme.AccentColor},card.frame) card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
 	TextTransparency=0.4,TextXAlignment=Enum.TextXAlignment.Right},card.frame) local grid=new("Frame",{Name="Stats",Position=UDim2.fromOffset(10,0),
 	Size=UDim2.new(1,-10,1,0),BackgroundTransparency=1},card.frame) for i,stat in ipairs(STATS) do local cell=new("Frame",{Name=stat[1],BackgroundTransparency=1},grid)
 	label({Size=UDim2.fromScale(0.5,1),TextTransparency=0.4,Text=stat[1]},cell) card.cells[i]=cell
@@ -638,7 +678,7 @@ do local CELL_W,CELL_H,TOP=165,18,30 local scheme=Lib.Scheme local okFormat,Form
 	return card end local updatedAt=-math.huge function updatePlayers() for p,card in pairs(cards) do if p.Parent~=Players then card.frame:Destroy() cards[p]=nil end end
 	if not Lib.Toggled or S.tab~="Players" or os.clock()-updatedAt<0.5 then return end updatedAt=os.clock() local list=Players:GetPlayers() table.sort(list,function(a,b)
 	local x,y=tonumber(a:GetAttribute("TotalPower")) or 0,tonumber(b:GetAttribute("TotalPower")) or 0 if x~=y then return x>y end return a.Name<b.Name end)
-	for order,p in ipairs(list) do local card=cards[p] or addCard(p) cards[p]=card card.frame.LayoutOrder=order local stats=p:FindFirstChild("leaderstats")
+	for order,p in ipairs(list) do local card=cards[p] or addCard(p) cards[p]=card card.frame.LayoutOrder=order card.where.Text=S.whereIs(p) local stats=p:FindFirstChild("leaderstats")
 	local state=stats and stats:FindFirstChild("Status") card.state.Text=state and tostring(state.Value) or "" for i,stat in ipairs(STATS) do local read=stat[2]
 	local n=type(read)=="function" and read(p) or type(read)=="string" and tonumber(p:GetAttribute(read)) card.values[i].Text=n and stat[3](n) or "-" end end end end
 --Also runs when something else unloads the library.
@@ -686,6 +726,9 @@ task.spawn(function()
 	S.status=S.auto and ("%s, next in %ds"):format(result,math.max(math.ceil(wake-os.clock()),0)) or result end if S.hold then pcall(holdStep) end task.wait(0.1) end end
 	--Closing the window mid-training must not leave you in a lethal zone.
 	if S.trainFrom then S.stop=false pcall(stopTraining) end S.finished=true end)
+--The tags follow players 10 times a second, and go away with the window.
+task.spawn(function() local failed=false while true do local ok,err=pcall(S.espStep) if not ok and not failed then failed=true warn("[Players] "..tostring(err)) end
+	if S.dead then break end task.wait(0.1) end end)
 --Rolling races doesn't move the player, so it runs beside everything else.
 task.spawn(function() local failed=false while not S.dead do local ok,err=pcall(S.rollStep) if not ok and not failed then failed=true warn("[Races] "..tostring(err)) end task.wait(0.2) end end)
 --Every 10 seconds: if you're dead, respawn you.
