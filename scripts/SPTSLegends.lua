@@ -1,20 +1,20 @@
---SPTS: Legends script (GameId 10148882036): orb collector, merchant, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
+--SPTS: Legends script (GameId 10148882036): orb collector, merchant, Overseer boss, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch boss(kills the Overseer) races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI, which makes it ui.x, so give no other element that name. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
 --RULES: Luau allows 200 locals in the main chunk and about 110 are used, so put new things in S or a do...end block.
--- One loop (last section) does every movement job: merchant > stop training > sweep > train > hold. Don't move the player from anywhere else.
+-- One loop (last section) does every movement job: merchant > stop training > Overseer > sweep > train > hold. Don't move the player from anywhere else.
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
 -- hop also waits while S.seenAt(where you are or where you're going), so it can take long. S.pausedAt is the last time it waited.
 -- Check alive() after anything that waits; call bindCharacter() first. Judge death with isDead, not Health. Buying sends one request, never retried blindly.
 --GAME: remotes in RS.RemoteEvents: UseSkill(name,pos) RefreshCharacter BuyMerchantItem(id) OpenMerchantShop MerchantShopData RollRace. Stats are attributes on the Player.
 -- Teleport: under 5000 studs, 0.5s cooldown, lands on the roof if the spot is occupied. Invisibility is a toggle; the character gets the tag "Invisibility".
 -- Orbs: workspace.SoulOrbs. Merchant: workspace.TravelingMerchant, 20 minutes. Zones: workspace.Main.TrainingAreasHitBoxes.BT (also PS, FS), attributes
--- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer. RS.Modules.Data has the game's tables (FusionData, MerchantItems, RacesData).
+-- Requirement and Multiplier. Flags: workspace Flag/SoulFlag/TPMFlag. Boss: workspace.Overseer, health in RealHP and RealMaxHP, back 90 minutes after a kill (OverseerCountdown). RS.Modules.Data has the game's tables (FusionData, MerchantItems, RacesData).
 --FILES in the executor's workspace: per account SPTSSouls_config_<UserId>.json, _status_<UserId>.txt, _alerts_<UserId>.txt (made with S.file);
 -- shared by all accounts _webhook.txt (secret, never print it or put it here), _Obsidian_<commit>.lua (the library, downloaded once), _config.json (first settings of a new account).
 local MAX_HOP=4800 --the skill's limit is 5000 studs
@@ -103,12 +103,15 @@ local function respawn() if S.respawning then return false end if not isDead(lp.
 	bindCharacter() pcall(restoreScreen)
 	--The game's death animation lasts 3 seconds and shows the intro again at the end.
 	task.delay(3.5,function() if not isDead(lp.Character) then pcall(restoreScreen) end end) end S.respawning=false return ok end
+--For jobs: true if you're alive. Otherwise respawns you or waits a second, so the main loop can't spin without a pause.
+function S.ready() bindCharacter() if alive() then return true end if not ((S.respawn or S.training()) and respawn()) then task.wait(1) end return false end
 --The game's Invisibility skill, used once per new character however you respawned.
 --The same request turns it off again, so only send it while the game's tag is missing.
 S.invisible=true
+function S.hide(model) for _=1,4 do if S.dead or not lp:GetAttribute("Invisibility") or isDead(model) or model:HasTag("Invisibility") then break end
+	useSkill:FireServer("Invisibility") local t=os.clock() while os.clock()-t<2 and not model:HasTag("Invisibility") do task.wait() end end end
 task.spawn(function() local seen=not isDead(lp.Character) and lp.Character or nil while not S.dead do local model=lp.Character if model~=seen and not isDead(model) then
-	seen=model for _=1,4 do if not S.invisible or S.dead or not lp:GetAttribute("Invisibility") or isDead(model) or model:HasTag("Invisibility") then break end
-	useSkill:FireServer("Invisibility") local t=os.clock() while os.clock()-t<2 and not model:HasTag("Invisibility") do task.wait() end end end task.wait(0.1) end end)
+	seen=model if S.invisible then S.hide(model) end end task.wait(0.1) end end)
 --## orbs
 local KIND_NAMES={SoulOrb="Soul Orb",RareSoulOrb="Rare Soul Orb"}
 local function kindName(name) return KIND_NAMES[name] or (name:gsub("(%l)(%u)","%1 %2")) end
@@ -208,18 +211,25 @@ local function cleanAlerts() if not webhook then return end for _,alert in ipair
 	local ok,code=S.send("DELETE","/messages/"..alert.id) if ok or code==404 then local list=loadAlerts() for i=#list,1,-1 do
 	if list[i].id==alert.id then table.remove(list,i) end end saveAlerts(list) end task.wait(0.5) end end end
 local function discord(title,text,color) if S.discord then task.spawn(function() S.post(title,text,color) end) end end
-local function notify(text) pcall(function() Lib:Notify({Title="Merchant",Description=text,Time=15}) end)
-	print("[Merchant] "..text) end
+local function notify(text,title) pcall(function() Lib:Notify({Title=title or "Merchant",Description=text,Time=15}) end)
+	print(("[%s] %s"):format(title or "Merchant",text)) end
 local function findMerchant() local model=workspace:FindFirstChild("TravelingMerchant")
 	local part=model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")) if part then return model,part.Position end end
---Announces each new visit or move, and resets the attempts for it.
-local function trackMerchant() local model,pos=findMerchant() if not model then S.visit=nil elseif not S.visit or (S.visit-pos).Magnitude>50 then
-	S.visit,S.tries,S.retryAt,S.note,S.notSold=pos,0,0,nil,{} S.visitAt=os.time() if S.watch then local place=("%d, %d, %d"):format(pos.X,pos.Y,pos.Z) notify("Here at "..place)
-	local item,why=shopItem(S.buy) local plan=why and why.."." or level("Souls")<itemPrice(item)
+--Announces each new visit or move, and resets the attempts for it. Gone for 5 seconds means it left: a shorter gap can be the merchant moving.
+--S: visit(position) visitAt leftAt(os.time) bought(names bought this visit).
+-- "Watch merchant" is for the pop-ups and buying, "Merchant alerts" alone decides about Discord.
+S.bought={}
+function S.ago(at) local minutes=math.floor((os.time()-at)/60) return minutes<1 and "just now" or ("%d min ago"):format(minutes) end
+local function trackMerchant() local model,pos=findMerchant() if not model then if not S.visit then return end S.goneAt=S.goneAt or os.clock() if os.clock()-S.goneAt<5 then return end
+	local was=S.visit S.visit,S.goneAt,S.note,S.leftAt=nil,nil,nil,os.time()-5 if S.watch then notify("Left") end discord("The merchant left",("**Left:** <t:%d:t>\n**Was at:** %d, %d, %d\n**Bought:** %s\n**Souls:** %s")
+	:format(S.leftAt,was.X,was.Y,was.Z,#S.bought>0 and table.concat(S.bought,", ") or "Nothing",short(level("Souls"))),0x95A5A6) S.bought={} return end
+	S.goneAt=nil if not S.visit or (S.visit-pos).Magnitude>50 then
+	S.visit,S.tries,S.retryAt,S.note,S.notSold=pos,0,0,nil,{} S.visitAt=os.time() local place=("%d, %d, %d"):format(pos.X,pos.Y,pos.Z) if S.watch then notify("Here at "..place) end
+	local item,why=shopItem(S.buy) local plan=not S.watch and "Buying is off." or why and why.."." or level("Souls")<itemPrice(item)
 	and ("Need %s more Souls for %s."):format(short(itemPrice(item)-level("Souls")),itemName(item)) or ("Buying %s for up to %s Souls."):format(itemName(item),short(itemPrice(item)))
 	--Visits last 20 minutes, so this is the latest it can leave.
 	discord("The merchant is here",("**Location:** %s\n**Gone by:** <t:%d:t> at the latest\n**Souls:** %s\n%s")
-	:format(place,os.time()+1200,short(level("Souls")),plan),0xF1C40F) end end end
+	:format(place,os.time()+1200,short(level("Souls")),plan),0xF1C40F) end end
 --The purchase to make right now, if there is one.
 local function merchantJob() if not S.watch or S.dead or not S.visit or S.tries>=3 or os.clock()<S.retryAt then return end local item=merchantItem()
 	if not item then return end local model,pos=findMerchant()
@@ -249,9 +259,9 @@ local function buyFrom(item) local model,pos=findMerchant() if not model then re
 	--One request only. If it isn't confirmed, don't risk paying twice.
 	local name,attribute,souls=itemName(item),itemAttribute(item),level("Souls") local before=attribute and level(attribute)
 	local function confirmed() return attribute~=nil and level(attribute)>before or level("Souls")<=souls-cost/2 end S.tries=3 S.sendBuy(item.id) local t=os.clock()
-	while not confirmed() and os.clock()-t<6 do task.wait() end if not confirmed() then return "Unconfirmed, check it" end S.gotItem(item) S.tries=0 return "Bought "..name,true end
+	while not confirmed() and os.clock()-t<6 do task.wait() end if not confirmed() then return "Unconfirmed, check it" end S.gotItem(item) S.tries=0 S.bought[#S.bought+1]=name return "Bought "..name,true end
 --Buys, then goes on with the next level while you can afford it.
-local function runMerchant(item) bindCharacter() if not alive() then return end local home=S.hold or root.Position S.tries,S.retryAt=S.tries+1,os.clock()+15
+local function runMerchant(item) if not S.ready() then return end local home=S.hold or root.Position S.tries,S.retryAt=S.tries+1,os.clock()+15
 	for _=1,20 do local name=itemName(item) S.status="Buying "..name local ok,result,bought=pcall(buyFrom,item) S.note=ok and result or "Error, see console"
 	if not ok then S.tries=3 warn("[Merchant] "..tostring(result)) end notify(S.note) discord(bought and S.note or "Purchase not made: "..name,
 	(bought and "" or "**Reason:** "..S.note.."\n").."**Souls now:** "..short(level("Souls")),bought and 0x2ECC71 or 0xE74C3C)
@@ -260,6 +270,58 @@ local function runMerchant(item) bindCharacter() if not alive() then return end 
 	local missing=S.buy=="cheapest" and result=="Not in the shop" if missing then S.notSold[item.id]=true end item=ok and (bought or missing) and merchantItem() or nil
 	if not item or S.stop or not alive() or not S.watch then break end task.wait(1) end if S.stop then S.tries=3 end S.status="Returning"
 	if alive() and goHome(home) then S.status="Back from the merchant" else S.auto=false S.status="Couldn't return, auto stopped" end end
+--## overseer
+--The Overseer boss, killed with the Bullet Punch skill from a distance. That skill is a beam that stops at the first thing it hits, so it's only used with a clear line
+--to the boss and nobody near that line. Measured: a punch takes at most 1% of its health, so a kill takes about 100. Every now and then it hits you for
+-- about 60% of your health. bossRetry: no new try before this time. bossBack: when it returns. bossKilledAt: os.time of your last kill.
+S.boss,S.bossRetry=false,0
+do local GAP,DEATHS=0.55,5 --seconds between punches (the skill's cooldown is 0.5); deaths before giving up
+	--How far from the boss to stand, studs: at most FAR, less if your beam is shorter. It walks towards you, so closer than CLOSE means moving away.
+	local FAR,CLOSE=170,60 local okBeam,Beam=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.BulletPunchData) end)
+	local function reach() local best,n=1,okBeam and #Beam or 0 if n<2 then return 45 end for i,tier in ipairs(Beam) do if level("FistStrength")>=tier.requirement then best=i end end
+	local chosen=level("BulletPunchLevel") if chosen>0 and chosen<best then best=chosen end return math.min(75+2925*(best-1)/(n-1)-30,FAR) end
+	local TOO_LONG,RETRY=300,600 --gives up if the fight would take longer than this, and tries again after this, seconds
+	local countdown=Remotes:FindFirstChild("OverseerCountdown")
+	if countdown then Lib:GiveSignal(countdown.OnClientEvent:Connect(function(n) n=tonumber(n) S.bossBack=n and n>0 and os.clock()+n or nil end)) end
+	--The living boss: model, its body, health left, full health.
+	function S.findBoss() local model=workspace:FindFirstChild("Overseer") local part=model and model:FindFirstChild("HumanoidRootPart") local hp=model and tonumber(model:GetAttribute("RealHP"))
+	if part and hp and hp>0 then return model,part,hp,tonumber(model:GetAttribute("RealMaxHP")) or hp end end
+	local function clearShot(from,model,at) local line,rays=at-from,RaycastParams.new() local main=workspace:FindFirstChild("Main")
+	--Beams, yours included, are drawn as real parts.
+	rays.FilterDescendantsInstances={char,main and main:FindFirstChild("MouseIgnoreGroup") or char,workspace:FindFirstChild("Effects") or char} local hit=workspace:Raycast(from,line*1.05,rays)
+	if not hit or not hit.Instance:IsDescendantOf(model) then return false end for _,p in ipairs(Players:GetPlayers()) do
+	local body=p~=lp and p.Character and p.Character:FindFirstChild("HumanoidRootPart") if body then local along=math.clamp((body.Position-from):Dot(line)/line:Dot(line),0,1)
+	if (body.Position-from-line*along).Magnitude<12 then return false end end end return true end
+	--Open ground around the boss with a clear shot.
+	local function bossSpot(model,at,far) local rays,overlap=RaycastParams.new(),OverlapParams.new() rays.FilterDescendantsInstances,overlap.FilterDescendantsInstances={char,model},{char,model}
+	rays.RespectCanCollide=true for _=1,80 do local a,d=rng:NextNumber(0,2*math.pi),rng:NextNumber(far*0.75,far)
+	local floor=workspace:Raycast(at+Vector3.new(math.cos(a)*d,60,math.sin(a)*d),Vector3.new(0,-120,0),rays) if floor then local spot,open=floor.Position+Vector3.new(0,3.6,0),true
+	for _,part in ipairs(workspace:GetPartBoundsInBox(CFrame.new(spot+Vector3.new(0,1,0)),Vector3.new(4,4,4),overlap)) do if part.CanCollide then open=false break end end
+	if open and clearShot(spot,model,at) then return spot end end end end
+	--Why you can't fight it, or nil.
+	local function unable() return not lp:GetAttribute("Teleport") and "Needs the Teleport skill" or (not lp:GetAttribute("BulletPunch") or level("FistStrength")<1e5) and "Needs the Bullet Punch skill" or nil end
+	function S.bossJob() if not S.boss or S.dead or os.clock()<S.bossRetry or unable() then return false end local _,part=S.findBoss()
+	return part~=nil and not S.seenAt(part.Position) and not (alive() and S.seenAt(root.Position)) end
+	local function fight() local startHp,blocked local shots,misses,deaths,far=0,0,0,reach() while true do local model,part,hp,max=S.findBoss() if not model then return shots>0 and "Killed the Overseer" or "Gone before you got there",shots>0 end
+	if S.stop or not S.boss then return "Stopped" end if not alive() then deaths=deaths+1 if deaths>DEATHS or not (S.respawn or S.training()) then return "You died fighting it" end
+	S.status="Overseer: respawning" for _=1,3 do if S.ready() then break end end elseif shots>=10 and (startHp<=hp or hp/(startHp-hp)*shots*GAP>TOO_LONG) then return "Too strong for you" end
+	local at=part.Position local d=alive() and dist(at) if not d then task.wait() elseif d<=far+20 and (d>=CLOSE or far<=CLOSE) and clearShot(root.Position,model,at) then
+	startHp,misses,blocked=startHp or hp,0,nil shots=shots+1 S.status=("Overseer: %d%% health left"):format(math.ceil(hp/max*100))
+	useSkill:FireServer("BulletPunch",shots%2==0,at) task.wait(GAP)
+	--Something passing through the line isn't worth a teleport.
+	elseif d<=far+20 and d>=CLOSE and os.clock()-(blocked or os.clock())<0.4 then blocked=blocked or os.clock() task.wait() else blocked=nil misses=misses+1 if misses>8 then return "Couldn't get a clear shot" end
+	S.status="Going for the Overseer" local spot=bossSpot(model,at,far) if spot then travel(spot,6) end task.wait(spot and 0.2 or 0.5) end end end
+	function S.runBoss() if not S.ready() then return end local home,hidden=S.hold or root.Position,char:HasTag("Invisibility") S.bossRetry=os.clock()+RETRY local ok,result,killed=pcall(fight)
+	if not ok then warn("[Overseer] "..tostring(result)) result="Error, see console" end if killed then S.bossKilledAt,S.bossRetry=os.time(),os.clock()+30 elseif result=="Stopped" then S.bossRetry=os.clock()+60 end
+	S.bossNote=not killed and result or nil notify(result,"Overseer")
+	--Attacking ends invisibility, so turn it back on before going anywhere. Training goes back to its zone by itself.
+	if hidden then bindCharacter() S.hide(char) end
+	if S.training() then return end if not alive() then S.status=result return end S.status="Returning" if goHome(home) then S.status=result else S.auto=false S.status="Couldn't return, auto stopped" end end
+	--discordTime: Discord shows its own live countdown.
+	function S.bossText(discordTime) local _,part,hp,max=S.findBoss() local left=S.bossBack and S.bossBack-os.clock() if part then return ("Alive, %d%% health"):format(math.ceil(hp/max*100)) end
+	if not left or left<0 then return "Not on the map" end return discordTime and ("Back <t:%d:R>"):format(os.time()+left) or left<60 and "Back in under a minute" or ("Back in %d min"):format(math.ceil(left/60)) end
+	function S.bossPlan() local why=unable() if why then return why end if S.bossNote and S.bossRetry>os.clock() then return ("%s, next try in %d min"):format(S.bossNote,math.ceil((S.bossRetry-os.clock())/60)) end
+	return S.bossKilledAt and "Last kill: "..S.ago(S.bossKilledAt) or "No kills yet" end end
 --## sweeping
 local unreachable=setmetatable({},{__mode="k"}) --orbs that teleporting can't get to
 local function collect(orb) for attempt=1,3 do if not travel(orb.Position,6,attempt>1) and available(orb) and alive() and not S.stop then unreachable[orb]=true
@@ -526,10 +588,9 @@ local function fusionLine() local nextTier=okFusion and FusionData[level("Fusion
 local function statusEmbed() local lines={ ("**Players:** %d/%d"):format(#Players:GetPlayers(),Players.MaxPlayers),
 	"**Server up:** "..duration(workspace.DistributedGameTime), "", } local held=0 for _,flag in ipairs(FLAGS) do local owner,mine=flagOwner(flag) held=held+(mine and 1 or 0)
 	lines[#lines+1]=("**%s:** %s%s"):format(flag.name,owner,mine and " (yours)" or "") ..(flag.at and (", taken from %s <t:%d:R>"):format(flag.from,flag.at) or "") end
-	lines[#lines+1]="" local boss=workspace:FindFirstChild("Overseer") local hp,max=boss and boss:GetAttribute("RealHP"),boss and boss:GetAttribute("RealMaxHP")
-	lines[#lines+1]="**Overseer:** "..(not boss and "Not on the map" or hp and max and (hp<=0 and "Defeated" or ("Alive, %d%% HP"):format(math.ceil(hp/max*100)))
-	or "On the map") local _,at=findMerchant() lines[#lines+1]="**Merchant:** "..(at and ("Here at %d, %d, %d, gone by <t:%d:t> at the latest")
-	:format(at.X,at.Y,at.Z,(S.visitAt or os.time())+1200) or "Away") lines[#lines+1]=S.lastPurchase local rare,orbs=0,getOrbs()
+	lines[#lines+1]="" lines[#lines+1]="**Overseer:** "..S.bossText(true)..(S.bossKilledAt and (", you killed it <t:%d:R>"):format(S.bossKilledAt) or "")
+	local _,at=findMerchant() lines[#lines+1]="**Merchant:** "..(at and ("Here at %d, %d, %d, gone by <t:%d:t> at the latest")
+	:format(at.X,at.Y,at.Z,(S.visitAt or os.time())+1200) or S.leftAt and ("Away, left <t:%d:R>"):format(S.leftAt) or "Away") lines[#lines+1]=S.lastPurchase local rare,orbs=0,getOrbs()
 	for _,orb in ipairs(orbs) do rare=rare+(rank(orb)>0 and 1 or 0) end lines[#lines+1]=("**Orbs:** %d (%d rare)"):format(#orbs,rare) lines[#lines+1]=""
 	lines[#lines+1]="**Your Souls:** "..short(level("Souls")) lines[#lines+1]=fusionLine() if S.trainFrom and training() then
 	lines[#lines+1]=("**Training:** %s in %s%s"):format(gains(", "),duration(os.clock()-S.trainAt),S.train and (", %d deaths"):format(S.deaths) or "") end
@@ -543,7 +604,7 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","races","esp","discord","server"}
+local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","boss","races","esp","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
 function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
@@ -619,12 +680,14 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys what's picked below, going on with the next level while you can afford it.")
 	ui.buy=box:AddDropdown("buy",{Text="Buy",Values=buyChoices(),Default=S.buy,Tooltip="Bought by itself when the merchant is here and you have enough Souls. The list and prices come from the game.",
 	FormatListValue=function(choice) return buyLabel(choice) end,FormatDisplayValue=function(choice) return buyLabel(choice,true) end,
-	Callback=function(choice) if not choice or S.buy==choice then return end S.buy,S.note,S.tries,S.retryAt=choice,nil,0,0 S.save() end}) ui.price=box:AddLabel("",true) end
+	Callback=function(choice) if not choice or S.buy==choice then return end S.buy,S.note,S.tries,S.retryAt=choice,nil,0,0 S.save() end}) ui.price=box:AddLabel("",true)
+	box=group(tab.Orbs,"Right","Overseer","skull") ui.bossState=box:AddLabel("",true)
+	toggle(box,"boss","Kill Overseer","Teleports to the Overseer whenever it's alive, kills it from a distance with Bullet Punch and comes back. It returns 90 minutes after each kill.") ui.bossPlan=box:AddLabel("",true) end
 do local box=group(tab.Races,"Left","Rolling","dices")
 	toggle(box,"races","Roll races","Spends your Roll Tokens on race rolls as they come in. If the game's own auto roll is on, that goes first.") ui.rolls=box:AddLabel("",true)
 	ui.raceList=group(tab.Races,"Right","Your races","users"):AddLabel("",true) end
 do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
-	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or something is bought.",extra)
+	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or leaves, or something is bought. Works even with Watch merchant off.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
 	if not webhook then box:AddLabel("Put your webhook link in "..WEBHOOK_FILE.." in the executor's workspace folder, then run the script again.",true) end end
 do local box=group(tab.Settings,"Left","Window","settings") box:AddLabel("Settings of "..lp.Name,true)
@@ -707,7 +770,8 @@ local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key
 	local active=S.trainFrom~=nil setText(ui.zone,not active and "Not training" or S.zone and ("Zone: %s %s%s"):format(S.zone.kind,S.zone.name,S.zone.safe and "" or " (deadly)") or "On the ground")
 	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
 	setText(ui.move,"Next AFK move: "..(active and S.afk and (S.moveWaits and "when unseen" or ("%d min"):format(math.max(math.ceil((S.moveAt-os.clock())/60),0))) or "-")) updatePlayers()
-	trackMerchant() local state=S.note or (S.visit and "Here now" or "Away")
+	setText(ui.bossState,S.bossText()) setText(ui.bossPlan,S.bossPlan())
+	trackMerchant() local state=S.note or (S.visit and "Here now" or S.leftAt and "Away, left "..S.ago(S.leftAt) or "Away")
 	local item,why=shopItem(S.buy) local cost=item and itemPrice(item)
 	if not S.note and item and level("Souls")<cost then state=("%s, need %s more Souls"):format(state,short(cost-level("Souls"))) end
 	setText(ui.merchant,state) setText(ui.price,item and ("Next: %s, %s Souls"):format(itemName(item),short(cost)) or why) end
@@ -722,6 +786,8 @@ task.spawn(function()
 	if not S.auto then wake=0 end if job then S.stop,S.busy=false,true local ok,err=pcall(runMerchant,job) S.busy,S.returning=false,false if not ok then S.tries=3
 	warn("[Merchant] "..tostring(err)) end elseif S.trainFrom and not training() then S.stop,S.busy=false,true pcall(stopTraining) S.busy,S.returning,S.trainFrom=false,false,nil
 	result=S.status
+	elseif S.bossJob() then S.stop,S.busy=false,true local ok,err=pcall(S.runBoss) S.busy,S.returning=false,false if not ok then S.bossRetry=os.clock()+600
+	warn("[Overseer] "..tostring(err)) end result=S.status
 	--A special orb appearing cuts the wait between sweeps short.
 	elseif S.once or S.auto and (os.clock()>=wake or findSpecial()) and not (alive() and S.seenAt(root.Position)) then S.once,S.stop,S.busy=false,false,true local ok,err=pcall(sweep) S.busy,S.returning=false,false
 	if not ok then S.auto=false S.status="Error, see console" warn("[Souls] "..tostring(err)) end result=S.status
