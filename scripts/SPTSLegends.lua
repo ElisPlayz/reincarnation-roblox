@@ -461,7 +461,7 @@ function S.rollText() return ("%s\nRoll Tokens: %s\nTime to use them: %s\nSpent 
 end
 --## players on screen
 --The game doesn't use streaming, so every character is loaded wherever it is, invisible ones too.
---A tag through walls on each player: name, distance and place. Red: more Total Power than you, green: less, accent colour: your squad.
+--A tag through walls on each player: name, distance, place and the three main stats. Red: more Total Power than you, green: less, accent colour: your squad.
 S.esp=true
 do local KINDS={BT="Body Toughness",FS="Fist Strength",PS="Psychic Power"}
 local LANDMARKS={Flag="the Fort",SoulFlag="the Soul flag",TPMFlag="the TPM flag",Overseer="the Overseer",TravelingMerchant="the merchant"}
@@ -477,18 +477,24 @@ function S.placeOf(at) local best,name=math.huge,nil local function consider(d,l
 --Distance and place, e.g. "658 studs, near the Fort". Just the place for yourself.
 function S.whereIs(p) local at,me=S.rootOf(p),S.rootOf(lp) if not at then return "Not spawned" end local place=S.placeOf(at.Position) if p==lp or not me then return place end
 	return ("%s studs, %s"):format(short((at.Position-me.Position).Magnitude),place:sub(1,1):lower()..place:sub(2)) end
+--The game's own number format, e.g. 5.589Uvg.
+local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
+function S.big(n) local ok,text=pcall(function() return Format:abbreviateNumber(n) end) return okFormat and ok and tostring(text) or n<1e15 and short(n) or ("%.2e"):format(n) end
+--The three main stats on one line, e.g. "Body 1.2Uvg  Fist 3Nod  Psychic 5Qid".
+local function mainStats(p) local parts={} for _,stat in ipairs({{"Body","BodyToughness"},{"Fist","FistStrength"},{"Psychic","PsychicPower"}}) do
+	local n=tonumber(p:GetAttribute(stat[2])) parts[#parts+1]=stat[1].." "..(n and S.big(n) or "-") end return table.concat(parts,"  ") end
 local tags,holder={},nil local function clear(p) local tag=tags[p] if tag then tag.gui:Destroy() tag.glow:Destroy() tags[p]=nil end end
 local function colorOf(p) local gang=p:GetAttribute("Gang") if type(gang)=="string" and gang~="" and gang~="None" and gang==lp:GetAttribute("Gang") then return Lib.Scheme.AccentColor end
 	return (tonumber(p:GetAttribute("TotalPower")) or 0)>level("TotalPower") and Color3.fromRGB(255,95,95) or Color3.fromRGB(110,230,130) end
 local function addTag(p,at) if not holder then holder=Instance.new("Folder") holder.Name="SPTSPlayers" holder.Parent=gethui and gethui() or game:GetService("CoreGui") end
-	local gui=Instance.new("BillboardGui") gui.Adornee,gui.AlwaysOnTop,gui.ResetOnSpawn,gui.Size,gui.StudsOffsetWorldSpace=at,true,false,UDim2.fromOffset(280,34),Vector3.new(0,5,0)
+	local gui=Instance.new("BillboardGui") gui.Adornee,gui.AlwaysOnTop,gui.ResetOnSpawn,gui.Size,gui.StudsOffsetWorldSpace=at,true,false,UDim2.fromOffset(370,50),Vector3.new(0,3,0) gui.SizeOffset=Vector2.new(0,0.5) --grows upwards, so it never covers the head
 	local text=Instance.new("TextLabel") text.BackgroundTransparency,text.Size,text.FontFace,text.TextSize,text.TextStrokeTransparency=1,UDim2.fromScale(1,1),Lib.Scheme.Font,13,0.4 text.Parent=gui
 	local glow=Instance.new("Highlight") glow.Adornee,glow.FillTransparency,glow.OutlineTransparency,glow.DepthMode=p.Character,0.75,0.2,Enum.HighlightDepthMode.AlwaysOnTop
 	gui.Parent,glow.Parent=holder,holder tags[p]={gui=gui,glow=glow,text=text,at=at} return tags[p] end
 function S.espStep() for p,tag in pairs(tags) do if S.dead or not S.esp or p.Parent~=Players or S.rootOf(p)~=tag.at then clear(p) end end
 	if S.dead then if holder then holder:Destroy() holder=nil end return end if not S.esp then return end
 	for _,p in ipairs(Players:GetPlayers()) do local at=p~=lp and S.rootOf(p) if at then local tag=tags[p] or addTag(p,at) local color=colorOf(p)
-	tag.text.Text=p.DisplayName.."\n"..S.whereIs(p) tag.text.TextColor3,tag.glow.FillColor,tag.glow.OutlineColor=color,color,color end end end
+	tag.text.Text=p.DisplayName.."\n"..S.whereIs(p).."\n"..mainStats(p) tag.text.TextColor3,tag.glow.FillColor,tag.glow.OutlineColor=color,color,color end end end
 end
 --## server monitor
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
@@ -637,13 +643,11 @@ row("SoulOrb")
 row("RareSoulOrb")
 --Every player's stats as a card, strongest first. A wider window fits more columns.
 local updatePlayers
-do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme local okFormat,Format=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Helper.NumberFormatter) end)
+do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme
 	local function new(class,props,parent) local o=Instance.new(class) for k,v in pairs(props) do o[k]=v end o.Parent=parent return o end
 	local function label(props,parent) local base={BackgroundTransparency=1,FontFace=scheme.Font,TextSize=13,TextColor3=scheme.FontColor,TextXAlignment=Enum.TextXAlignment.Left,
 	TextTruncate=Enum.TextTruncate.AtEnd} for k,v in pairs(props) do base[k]=v end return new("TextLabel",base,parent) end
-	--The game's own number format, e.g. 5.589Uvg.
-	local function big(n) local ok,text=pcall(function() return Format:abbreviateNumber(n) end)
-	return okFormat and ok and tostring(text) or n<1e15 and short(n) or ("%.2e"):format(n) end local function plain(n) return tostring(math.floor(n)) end local STATS={
+	local big=S.big local function plain(n) return tostring(math.floor(n)) end local STATS={
 	{"Total","TotalPower",big},{"Body","BodyToughness",big},{"Fist","FistStrength",big},{"Psychic","PsychicPower",big},
 	{"Speed","MovementSpeed",big},{"Jump","JumpForce",big},{"Souls","Souls",big},{"Soul stage","SoulStage",plain},{"Tokens","Tokens",big},{"Tokens/min","TPM",big},
 	{"Rank","Rank",plain},{"Fusion","FusionTier",function(n) local tier=okFusion and FusionData[n] return tier and tier.Name and tostring(tier.Name) or plain(n) end},
