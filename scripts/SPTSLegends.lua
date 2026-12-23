@@ -713,7 +713,9 @@ do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme
 	local big=S.big local function plain(n) return tostring(math.floor(n)) end local STATS={
 	{"Total","TotalPower",big},{"Body","BodyToughness",big},{"Fist","FistStrength",big},{"Psychic","PsychicPower",big},
 	{"Speed","MovementSpeed",big},{"Jump","JumpForce",big},{"Souls","Souls",big},{"Soul stage","SoulStage",plain},{"Tokens","Tokens",big},{"Tokens/min","TPM",big},
-	{"Rank","Rank",plain},{"Fusion","FusionTier",function(n) local tier=okFusion and FusionData[n] return tier and tier.Name and tostring(tier.Name) or plain(n) end},
+	--The last number is the name's share of the width: squad and fusion names are longer than numbers.
+	{"Squad",function(p) local gang=p:GetAttribute("Gang") return type(gang)=="string" and gang~="" and gang or "None" end,tostring,0.3},
+	{"Rank","Rank",plain},{"Fusion","FusionTier",function(n) local tier=okFusion and FusionData[n] return tier and tier.Name and tostring(tier.Name) or plain(n) end,0.25},
 	{"Kills",function(p) return (p:GetAttribute("HeroKills") or 0)+(p:GetAttribute("VillainKills") or 0)+(p:GetAttribute("InnocentKills") or 0)
 	end,plain},{"Survived","SurviveTime",duration},{"Played","Playtime",duration},}
 	local page=new("ScrollingFrame",{Name="Cards",Position=UDim2.fromOffset(6,52),Size=UDim2.new(1,-12,1,-58),BackgroundTransparency=1,BorderSizePixel=0,CanvasSize=UDim2.new(),
@@ -740,8 +742,8 @@ do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme
 	..(p==lp and " (you)" or "")},card.frame) card.where=label({Position=UDim2.fromOffset(10,25),Size=UDim2.new(1,-20,0,18),TextColor3=scheme.AccentColor},card.frame) card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
 	TextTransparency=0.4,TextXAlignment=Enum.TextXAlignment.Right},card.frame) local grid=new("Frame",{Name="Stats",Position=UDim2.fromOffset(10,0),
 	Size=UDim2.new(1,-10,1,0),BackgroundTransparency=1},card.frame) for i,stat in ipairs(STATS) do local cell=new("Frame",{Name=stat[1],BackgroundTransparency=1},grid)
-	label({Size=UDim2.fromScale(0.5,1),TextTransparency=0.4,Text=stat[1]},cell) card.cells[i]=cell
-	card.values[i]=label({Position=UDim2.fromScale(0.5,0),Size=UDim2.fromScale(0.5,1),TextXAlignment=Enum.TextXAlignment.Right},cell) end arrange(card)
+	local share=stat[4] or 0.5 label({Size=UDim2.fromScale(share,1),TextTransparency=0.4,Text=stat[1]},cell) card.cells[i]=cell
+	card.values[i]=label({Position=UDim2.fromScale(share,0),Size=UDim2.fromScale(1-share,1),TextXAlignment=Enum.TextXAlignment.Right},cell) end arrange(card)
 	return card end local updatedAt=-math.huge function updatePlayers() for p,card in pairs(cards) do if p.Parent~=Players then card.frame:Destroy() cards[p]=nil end end
 	if not Lib.Toggled or S.tab~="Players" or os.clock()-updatedAt<0.5 then return end updatedAt=os.clock() local list=Players:GetPlayers() table.sort(list,function(a,b)
 	local x,y=tonumber(a:GetAttribute("TotalPower")) or 0,tonumber(b:GetAttribute("TotalPower")) or 0 if x~=y then return x>y end return a.Name<b.Name end)
