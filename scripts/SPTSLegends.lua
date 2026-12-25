@@ -1,15 +1,15 @@
---SPTS: Legends script (GameId 10148882036): orb collector, merchant, Overseer boss, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
+--SPTS: Legends script (GameId 10148882036): orb collector, merchant, flags, Overseer boss, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch boss(kills the Overseer) races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch boss(kills the Overseer) fort soulFlag tpmFlag(flags to capture) clearOnly(only unguarded flags) dodge(R attacks) races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI, which makes it ui.x, so give no other element that name. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
 -- ADD a player stat: a line in STATS {label,attribute or function(p),format}. ADD an orb pattern: PATTERNS and PATTERN_ORDER.
 --RULES: Luau allows 200 locals in the main chunk and about 110 are used, so put new things in S or a do...end block.
--- One loop (last section) does every movement job: merchant > stop training > Overseer > sweep > train > hold. Don't move the player from anywhere else.
+-- One loop (last section) does every movement job: merchant > stop training > flags > Overseer > sweep > train > hold. Don't move the player from anywhere else.
 -- Move only with hop/travel/goHome (the Teleport skill), never flight. hop cancels fall speed: without that the player was kicked.
--- hop also waits while S.seenAt(where you are or where you're going), so it can take long. S.pausedAt is the last time it waited.
+-- hop also waits while S.seenAt(where you are or where you're going), so it can take long (not for flags while clearOnly is off). S.pausedAt is the last time it waited. S.urgent skips that, only for S.evade.
 -- Check alive() after anything that waits; call bindCharacter() first. Judge death with isDead, not Health. Buying sends one request, never retried blindly.
 --GAME: remotes in RS.RemoteEvents: UseSkill(name,pos) RefreshCharacter BuyMerchantItem(id) OpenMerchantShop MerchantShopData RollRace. Stats are attributes on the Player.
 -- Teleport: under 5000 studs, 0.5s cooldown, lands on the roof if the spot is occupied. Invisibility is a toggle; the character gets the tag "Invisibility".
@@ -47,13 +47,13 @@ local function isDead(model) local h=model and model:FindFirstChildOfClass("Huma
 local function alive() return root and root.Parent and lp.Character==char and not isDead(char) end
 local function dist(p) return (root.Position-p).Magnitude end
 local function falling() return root.AssemblyLinearVelocity.Y<-15 end
---Careful mode: no teleport while another player could see you where you are, or appear where you're going. The Invisibility skill hides you, so then it doesn't apply.
+--Careful mode: no teleport while another player could see you where you are, or appear where you're going. The Invisibility skill hides you, but only from players with less Psychic Power than you.
 --Only players your game has loaded can be checked. Which way they look isn't known, so anyone close enough with a clear line counts.
 S.careful,S.sight=true,500 --sight: studs
 local MAX_FALL=150 --fall speed limit while waiting in mid-air, far below what got the player kicked
 --Name of a player who has a clear view of p, or nil.
-function S.seenAt(p) if not S.careful or not char or char:HasTag("Invisibility") then return end local rays=RaycastParams.new() for _,other in ipairs(Players:GetPlayers()) do
-	local model=other~=lp and other.Character local head=model and model:FindFirstChild("Head") if head and (head.Position-p).Magnitude<=S.sight then
+function S.seenAt(p) if not S.careful or not char then return end local hidden,psychic=char:HasTag("Invisibility"),lp:GetAttribute("PsychicPower") or 0 local rays=RaycastParams.new() for _,other in ipairs(Players:GetPlayers()) do
+	local model=other~=lp and not (hidden and psychic>(tonumber(other:GetAttribute("PsychicPower")) or 0)) and other.Character local head=model and model:FindFirstChild("Head") if head and (head.Position-p).Magnitude<=S.sight then
 	--From their head and from above it, where the camera is.
 	for _,eye in ipairs({head.Position,head.Position+Vector3.new(0,10,0)}) do local ignore,open={char,model},true for _=1,8 do rays.FilterDescendantsInstances=ignore
 	local hit=workspace:Raycast(eye,p-eye,rays)
@@ -65,12 +65,12 @@ local function limitFall() local v=root.AssemblyLinearVelocity if v.Y<-MAX_FALL 
 --Waits until nobody has seen you or p for a second. False if the teleport isn't wanted anymore.
 local function waitUnseen(p) if not (S.seenAt(root.Position) or S.seenAt(p)) then return true end local before,checkAt,clearSince=S.status,0,nil while true do
 	if not alive() or S.stop and not S.returning or S.trainFrom and not S.busy and not S.training() or S.dead and os.clock()-S.closedAt>20 then S.status=before return false end
-	limitFall() S.pausedAt=os.clock() if S.pausedAt>=checkAt then checkAt=S.pausedAt+0.2 local me=S.seenAt(root.Position) local there=not me and S.seenAt(p) if me or there then
+	if (S.raid or not S.train) and S.evade() then S.status=before return false end limitFall() S.pausedAt=os.clock() if S.pausedAt>=checkAt then checkAt=S.pausedAt+0.2 local me=S.seenAt(root.Position) local there=not me and S.seenAt(p) if me or there then
 	clearSince=nil S.status=("Paused: %s can see %s"):format(me or there,me and "you" or "the next spot") else clearSince=clearSince or os.clock()
 	if os.clock()-clearSince>=1 then S.status=before return true end end end task.wait() end end
---One use of the skill, never faster than its cooldown.
+--One use of the skill, never faster than its cooldown. S.urgent: getting away from an attack, so careful mode doesn't hold it up. Nor does it for flags, unless clearOnly is on.
 local function hop(p) local cooldown=0.5*(lp:GetAttribute("CooldownMultiplier") or 1)+0.05 while os.clock()-lastHop<cooldown do task.wait() end
-	if not alive() or not waitUnseen(p) then return end
+	if not alive() or not (S.urgent or S.raid and not S.clearOnly or waitUnseen(p)) then return end
 	--Teleporting keeps your fall speed. Left to build up, it reached thousands of
 	--studs per second and got the player kicked, so every hop starts from rest.
 	if falling() then root.AssemblyLinearVelocity=Vector3.zero end local from=root.Position lastHop=os.clock() useSkill:FireServer("Teleport",p)
@@ -103,6 +103,9 @@ local function respawn() if S.respawning then return false end if not isDead(lp.
 	bindCharacter() pcall(restoreScreen)
 	--The game's death animation lasts 3 seconds and shows the intro again at the end.
 	task.delay(3.5,function() if not isDead(lp.Character) then pcall(restoreScreen) end end) end S.respawning=false return ok end
+--After a job: back to where you were. Attacking ends invisibility, so that comes back on first. Training goes back to its zone by itself.
+function S.comeBack(home,hidden,result) bindCharacter() if hidden and alive() then S.hide(char) end if S.training() then return end if not alive() then S.status=result return end
+	S.status="Returning" if goHome(home) then S.status=result else S.auto=false S.status="Couldn't return, auto stopped" end end
 --For jobs: true if you're alive. Otherwise respawns you or waits a second, so the main loop can't spin without a pause.
 function S.ready() bindCharacter() if alive() then return true end if not ((S.respawn or S.training()) and respawn()) then task.wait(1) end return false end
 --The game's Invisibility skill, used once per new character however you respawned.
@@ -314,9 +317,7 @@ do local GAP,DEATHS=0.55,5 --seconds between punches (the skill's cooldown is 0.
 	function S.runBoss() if not S.ready() then return end local home,hidden=S.hold or root.Position,char:HasTag("Invisibility") S.bossRetry=os.clock()+RETRY local ok,result,killed=pcall(fight)
 	if not ok then warn("[Overseer] "..tostring(result)) result="Error, see console" end if killed then S.bossKilledAt,S.bossRetry=os.time(),os.clock()+30 elseif result=="Stopped" then S.bossRetry=os.clock()+60 end
 	S.bossNote=not killed and result or nil notify(result,"Overseer")
-	--Attacking ends invisibility, so turn it back on before going anywhere. Training goes back to its zone by itself.
-	if hidden then bindCharacter() S.hide(char) end
-	if S.training() then return end if not alive() then S.status=result return end S.status="Returning" if goHome(home) then S.status=result else S.auto=false S.status="Couldn't return, auto stopped" end end
+	S.comeBack(home,hidden,result) end
 	--discordTime: Discord shows its own live countdown.
 	function S.bossText(discordTime) local _,part,hp,max=S.findBoss() local left=S.bossBack and S.bossBack-os.clock() if part then return ("Alive, %d%% health"):format(math.ceil(hp/max*100)) end
 	if not left or left<0 then return "Not on the map" end return discordTime and ("Back <t:%d:R>"):format(os.time()+left) or left<60 and "Back in under a minute" or ("Back in %d min"):format(math.ceil(left/60)) end
@@ -474,7 +475,7 @@ function trainStep() bindCharacter() if not S.dead then S.stop=false end
 	if os.clock()-(S.stepped or 0)>0.5 then lifeStart=nil end if not alive() then if trainedLife then S.deaths,trainedLife=S.deaths+1,false end
 	zoneCheckAt,trainSpot,S.status=0,nil,"Training: respawning" if not respawn() then task.wait(1) else spawnPoint=root and root.Position or spawnPoint end return end
 	if not S.trainFrom then S.trainFrom,S.trainAt,S.deaths={},os.clock(),0 for kind,attribute in pairs(ATTR) do S.trainFrom[kind]=level(attribute) end
-	trainHome,S.hold,S.moveAt,S.moveWaits=S.hold or root.Position,nil,os.clock()+AFK_EVERY,nil end setWeight() if not chooseTurn() then S.status="No training zone for your level yet" task.wait(1) return end
+	trainHome,S.hold,S.moveAt,S.moveWaits=S.hold or root.Position,nil,os.clock()+AFK_EVERY,nil end if not S.train and S.evade() then return end setWeight() if not chooseTurn() then S.status="No training zone for your level yet" task.wait(1) return end
 	punch() local there if S.turn=="GROUND" then there=groundStep() else there=zoneStep() end if not there or not alive() then return end activeUntil=os.clock()+2
 	S.status=("%s: %s%s"):format(S.zone and S.zone.kind.." "..S.zone.name..(S.zone.safe and "" or " (deadly)") or "On the ground",S.train and S.deaths.." deaths, " or "",gains(", ")) task.wait(0.1)
 	end
@@ -562,7 +563,8 @@ end
 --One Discord message, edited in place. Its ID is saved so re-running reuses it.
 local STATUS_FILE=S.file("status","txt",true) local STATUS_EVERY=60 --seconds between updates
 local FLAG_ALERT_GAP=30 --at most one flag alert in this many seconds
-local FLAGS={ {object="Flag",name="Fort (2x stats)"}, {object="SoulFlag",name="Soul flag (2x Souls)"}, {object="TPMFlag",name="TPM flag (1.5x tokens)"}, }
+local FLAGS={ {object="Flag",name="Fort (2x stats)",key="fort",short="Fort"}, {object="SoulFlag",name="Soul flag (2x Souls)",key="soulFlag",short="Soul flag"},
+	{object="TPMFlag",name="TPM flag (1.5x tokens)",key="tpmFlag",short="TPM flag"}, }
 local okFusion,FusionData=pcall(function() return require(game:GetService("ReplicatedStorage").Modules.Data.FusionData) end)
 S.server=webhook~=nil
 S.flagOwners=nil
@@ -601,10 +603,123 @@ local function updateStatus() local embed=statusEmbed() if statusId then local o
 	statusId=nil --the message was deleted, so post a new one
 	end local ok,_,body=S.send("POST","?wait=true",embed) local decoded,message=pcall(function() return HttpService:JSONDecode(body) end)
 	if ok and decoded and message.id then statusId=tostring(message.id) if writefile then writefile(STATUS_FILE,statusId) end end return ok end
+--## flags
+--Capturing is a 5 second hold of the flag's prompt, from up to 18 studs from the pole and through walls, but only while the pole is on camera. Moving or teleporting
+--inside that range doesn't interrupt it. The attacks people spam there, measured:
+--R (Energy Sphere): a ball up to 200 studs wide that goes through walls in a straight line, at 85 + 2.25 x its size studs/s, for 3 seconds. The game tags each one, so
+--S.evade sees it coming and teleports out of its path. F (Bullet Punch): an instant beam that stops at the first thing it hits. Too fast to dodge, so the hold is done
+--where walls block it (the Fort has a closed room under its flag), and otherwise while running around.
+--flagRetry: no new try before this time, per flag. raid: a capture is going on. dodged: balls dodged.
+S.fort,S.soulFlag,S.tpmFlag,S.clearOnly,S.dodge=false,false,false,false,true S.flagRetry,S.dodged,S.raid={},0,false
+do local Tags=game:GetService("CollectionService") local RANGE,HOLD,DEATHS=17.7,5,3 --studs from the pole; seconds; deaths before giving up
+	local WEAK=1000 --someone whose attack stats are this many times below your Body Toughness is ignored (a careful guess, the game hides its damage formula)
+	local GUARD,CLOSE=450,180 --a strong player this near the flag guards it; a ball thrown from closer than CLOSE hits at once
+	local BALL_LIFE,DODGE_RANGE=3.5,1000 --seconds; the prompt's range on your side during a hold, studs
+	local AWAY,STEP_OUT=1.15,0.35 --a dodge keeps you from the flag this long after a ball appears; how long before one from close by to step out, seconds
+	local function strong(p) return p~=lp and math.max(tonumber(p:GetAttribute("FistStrength")) or 0,tonumber(p:GetAttribute("PsychicPower")) or 0)>=level("BodyToughness")/WEAK end
+	local function friend(p) local gang=p:GetAttribute("Gang") return type(gang)=="string" and gang~="" and gang~="None" and gang==lp:GetAttribute("Gang") end
+	--ball -> when it appeared, or false if its thrower is too weak to matter. A new ball touches its thrower.
+	--thrown: when balls aimed at the flag appeared, for predicting the next ones. lane: the last one's path. early: it was thrown from so close that there's no time to react.
+	local balls,thrown,aimedAt,lane,early={},{},nil,nil,false local function track(ball) if not ball:IsA("BasePart") or balls[ball]~=nil then return end local found,threat=false,false for _,p in ipairs(Players:GetPlayers()) do local body=S.rootOf(p)
+	if body and math.abs((body.Position-ball.Position).Magnitude-ball.Size.X/2)<40 then found=true threat=threat or strong(p) end end balls[ball]=(threat or not found) and os.clock()
+	--Its speed arrives a moment after the ball.
+	if balls[ball] and S.raidAt then local at,seen=S.raidAt,os.clock() task.delay(0.05,function() if aimedAt(ball,at) then thrown[#thrown+1]=seen
+	local v=ball.AssemblyLinearVelocity lane={Position=ball.Position,AssemblyLinearVelocity=v,Size=ball.Size} early=(at-ball.Position):Dot(v.Unit)-ball.Size.X/2-10<v.Magnitude*0.35 end end) end end
+	Lib:GiveSignal(Tags:GetInstanceAddedSignal("EnergySphere"):Connect(track))
+	function aimedAt(ball,at) local v,to=ball.AssemblyLinearVelocity,at-ball.Position return v.Magnitude>1 and (to-v.Unit*math.max(to:Dot(v.Unit),0)).Magnitude<ball.Size.X/2+10 end
+	--People leave R on a macro, so it comes at a steady pace. The time between balls and when the last one appeared, or nil without a rhythm.
+	local function rhythm() local n,gap=#thrown,math.huge for i=math.max(n-2,2),n do gap=math.min(gap,thrown[i]-thrown[i-1]) end if n>1 and gap>0.8 and gap<8 and os.clock()-thrown[n]<gap*2 then return gap,thrown[n] end end
+	--Seconds to wait before starting a hold, so that neither its start nor its end falls in a dodge.
+	local function startDelay() local gap,last=rhythm() if not gap then return 0 end local from,to=early and 0.65 or AWAY,early and gap-STEP_OUT-0.05 or gap
+	for wait=0,gap,0.05 do local a=(os.clock()+wait-last)%gap local b=(a+HOLD+0.1)%gap if a>from and a<to and b>from and b<to then return wait end end return 0 end
+	--The first ball that will hit someone standing at `at`, and in how many seconds.
+	local function incoming(at) local first,soonest for ball,born in pairs(balls) do if not ball.Parent then balls[ball]=nil elseif born then local v,to=ball.AssemblyLinearVelocity,at-ball.Position
+	local speed,reach=v.Magnitude,ball.Size.X/2+10 local along=speed>1 and to:Dot(v.Unit) or 0 local far=speed*math.max(BALL_LIFE-(os.clock()-born),0)
+	if (speed>1 and to-v.Unit*math.clamp(along,0,far) or to).Magnitude<reach then local when=speed>1 and math.max(along-reach,0)/speed or 0
+	if not soonest or when<soonest then first,soonest=ball,when end end end end return first,soonest end
+	--The closest spot beside a ball's path: not in another ball's path, preferably not lower than you and not inside something.
+	local function beside(ball) local at,v=root.Position,ball.AssemblyLinearVelocity local axis=v.Magnitude>1 and v.Unit or Vector3.yAxis local center=ball.Position+axis*(at-ball.Position):Dot(axis)
+	local side=at-center if side.Magnitude<1 then side=axis:Cross(math.abs(axis.Y)>0.9 and Vector3.xAxis or Vector3.yAxis) end side=side.Unit local best,off
+	local overlap=OverlapParams.new() overlap.FilterDescendantsInstances={char} overlap.RespectCanCollide=true for turn=0,345,15 do
+	local spot=center+CFrame.fromAxisAngle(axis,math.rad(turn)):VectorToWorldSpace(side)*(ball.Size.X/2+35) local score=(spot-at).Magnitude+(incoming(spot) and 2000 or 0)
+	+(spot.Y<at.Y-5 and 400 or 0)+(#workspace:GetPartBoundsInBox(CFrame.new(spot),Vector3.new(4,6,4),overlap)>0 and 200 or 0) if not off or score<off then best,off=spot,score end end return best end
+	--Gets out of the way of a ball that would hit you and waits until it has passed. left: seconds you still need here, so a ball that comes later is ignored.
+	--True if it moved you. Careful mode doesn't apply: whoever threw it knows where you are.
+	function S.evade(left) if not S.dodge or S.urgent or not alive() then return false end local from=root.Position local ball,when=incoming(from) if not ball or left and when>left+0.1 then return false end
+	local before,limit=S.status,os.clock()+6 S.status,S.urgent,S.dodged="Dodging an energy ball",true,S.dodged+1 local ok,err=pcall(function() while alive() and os.clock()<limit do ball=incoming(root.Position)
+	if ball then hop(beside(ball)) elseif not incoming(from) then break end if alive() then limitFall() end task.wait() end end) S.status,S.urgent=before,false
+	if not ok then warn("[Flags] "..tostring(err)) end return true end
+	--Against balls from close by: leaves just before the next one is due and waits until it has passed. True if it did.
+	local function stepOut(base) if not S.dodge or not early or not lane or not alive() then return false end local gap,last=rhythm() if not gap then return false end local due=last+gap*math.max(math.ceil((os.clock()-last)/gap),1)
+	if due-os.clock()>STEP_OUT then return false end S.dodged=S.dodged+1 S.urgent=true local seen=#thrown local ok,err=pcall(function() hop(beside(lane)) while alive() and os.clock()<due+0.45 or alive() and incoming(base) and os.clock()<due+2 do
+	if incoming(root.Position) then hop(beside(lane)) end limitFall() task.wait() end end) S.urgent=false if not ok then warn("[Flags] "..tostring(err)) end return true end
+	--Name of the nearest strong player around p who isn't in your squad, or nil.
+	local function guard(p,range) local name,near=nil,range for _,other in ipairs(Players:GetPlayers()) do local body=S.rootOf(other)
+	if body and strong(other) and not friend(other) and not isDead(other.Character) then local d=(body.Position-p).Magnitude if d<near then name,near=other.DisplayName,d end end end return name end
+	local function sightRays() local main,rays=workspace:FindFirstChild("Main"),RaycastParams.new() rays.RespectCanCollide=true rays.FilterDescendantsInstances={char,main and main:FindFirstChild("MouseIgnoreGroup") or char} return rays end
+	--How many strong players have a clear line to p, for F.
+	local function exposed(p,rays) local n=0 for _,other in ipairs(Players:GetPlayers()) do local body=S.rootOf(other) if body and strong(other) and not friend(other) and (body.Position-p).Magnitude<3000 then
+	rays.FilterDescendantsInstances={char,other.Character} if not workspace:Raycast(body.Position,p-body.Position,rays) then n=n+1 end end end return n end
+	--The best covered place to stand within range of the pole.
+	local function cover(pole) local c,rays,overlap=pole.Position,sightRays(),OverlapParams.new() local best,off local probe=Instance.new("Part") probe.Size,probe.Anchored,probe.CanCollide,probe.CanTouch,probe.Transparency=Vector3.new(2.5,5,2.5),true,false,false,1
+	probe.Parent=workspace overlap.RespectCanCollide=true overlap.FilterDescendantsInstances={char,probe} local ignore=rays.FilterDescendantsInstances pcall(function() for x=-15,15,3 do for z=-15,15,3 do for _,top in ipairs({5,-10}) do
+	rays.FilterDescendantsInstances=ignore local floor=workspace:Raycast(c+Vector3.new(x,top,z),Vector3.new(0,-14,0),rays) local spot=floor and floor.Position+Vector3.new(0,3,0)
+	if spot and (spot-c).Magnitude<=RANGE-0.4 then probe.CFrame=CFrame.new(spot+Vector3.new(0,0.2,0)) if #workspace:GetPartsInPart(probe,overlap)==0 then
+	local open=workspace:Raycast(spot,Vector3.new(0,60,0),rays) and 0 or 1 for a=0,315,45 do if not workspace:Raycast(spot,Vector3.new(math.cos(math.rad(a))*60,0,math.sin(math.rad(a))*60),rays) then open=open+1 end end
+	local score=open+exposed(spot,rays)*10+rng:NextNumber() if not off or score<off then best,off=spot,score end end end end end end end) probe:Destroy() return best end
+	--One try at the 5 seconds. The camera is pointed at the pole meanwhile, or the prompt wouldn't be there.
+	local function hold(flag,prompt,pole) local done,near,base,range,cam,me,walk=false,false,root.Position,prompt.MaxActivationDistance,workspace.CurrentCamera,hum,hum.WalkSpeed
+	local signal=prompt.Triggered:Connect(function(p) if p==lp then done,near=true,alive() and dist(pole.Position)<=RANGE+0.3 end end) prompt.MaxActivationDistance=DODGE_RANGE
+	local start,pressed=nil,0 local began,ended=prompt.PromptButtonHoldBegan:Connect(function(p) if p==lp then start=os.clock() end end),prompt.PromptButtonHoldEnded:Connect(function(p) if p==lp then start=nil end end)
+	local view,arrived=CFrame.lookAt(pole.Position+Vector3.new(30,22,30),pole.Position),os.clock() local startAt=arrived+startDelay() local ok,err=pcall(function() local rays,run,checkAt,goal,goalAt=sightRays(),false,0,nil,0
+	while alive() and not done and not S.stop and S[flag.key] do local now=os.clock() local left=start and HOLD-(now-start) or HOLD if left<-0.7 or not start and now-arrived>8 then break end
+	--Respawning resets the camera a few seconds later. The prompt needs a moment on camera before it can be pressed.
+	if cam.CameraType~=Enum.CameraType.Scriptable then cam.CameraType=Enum.CameraType.Scriptable end cam.CFrame=view
+	if not start and now>=startAt and now-pressed>0.3 and dist(pole.Position)<=RANGE then pressed=now prompt:InputHoldEnd() prompt:InputHoldBegin() end
+	S.status=("Capturing the %s: %d"):format(flag.short,math.max(math.ceil(left),0)) if left>1 and S.clearOnly and guard(pole.Position,CLOSE) then break end
+	--Dodging doesn't end the hold, as long as you're back before it's done.
+	if (not (start and left<STEP_OUT) and stepOut(base) or S.evade(start and left)) and not start then startAt=os.clock()+0.2+startDelay() end if alive() and dist(pole.Position)>RANGE then S.urgent=true pcall(hop,base) S.urgent=false end
+	if now>=checkAt then checkAt=now+0.2 run=exposed(root.Position,rays)>0 me.WalkSpeed=run and 60 or walk end
+	--A new direction every fraction of a second, so nobody can lead their aim.
+	if run then if now>=goalAt then goalAt=now+rng:NextNumber(0.15,0.4) local a,r=rng:NextNumber(0,2*math.pi),rng:NextNumber(3,10) goal=Vector3.new(pole.Position.X+math.cos(a)*r,root.Position.Y,pole.Position.Z+math.sin(a)*r) end me:MoveTo(goal) end task.wait() end end)
+	prompt:InputHoldEnd() prompt.MaxActivationDistance=range signal:Disconnect() began:Disconnect() ended:Disconnect() cam.CameraType=Enum.CameraType.Custom if me.Parent then me.WalkSpeed=walk if alive() then me:MoveTo(root.Position) end end if not ok then warn("[Flags] "..tostring(err)) end
+	--The owner changes a moment after the prompt is done.
+	local t=os.clock() while near and os.clock()-t<2 and not select(2,flagOwner(flag)) do task.wait() end return near end
+	local function promptOf(flag) local object=workspace:FindFirstChild(flag.object) local prompt=object and object:FindFirstChildWhichIsA("ProximityPrompt",true) return prompt,prompt and prompt.Parent end
+	--Waits above the flag, out of the way, for a gap between balls. With a strong player around it first watches for a rhythm. False if you died or it should stop.
+	local function approach(flag,pole,spot) if dist(spot)<=RANGE then return true end local stage=pole.Position+Vector3.new(0,320,0) if not travel(stage,60) then return false end local since=os.clock()
+	local watch=guard(pole.Position,3000) and 5 or 0 local seen=#thrown while alive() and not S.stop and S[flag.key] and os.clock()-since<12 do
+	if not S.evade() then if not incoming(spot) and (#thrown>=seen+2 or #thrown>seen and os.clock()-thrown[#thrown]>3 or os.clock()-since>=watch and #thrown==seen) then return true end
+	if dist(stage)>70 then S.urgent=true pcall(hop,stage) S.urgent=false else limitFall() end end task.wait() end return alive() end
+	local function capture(flag) local deaths,misses,tries,refused=0,0,0,0 while true do local prompt,pole=promptOf(flag) if not (prompt and pole:IsA("BasePart")) then return "The flag is gone" end
+	if select(2,flagOwner(flag)) then return "Captured the "..flag.short,true end if S.stop or not S[flag.key] then return "Stopped" end
+	if not alive() then deaths=deaths+1 if deaths>DEATHS or not (S.respawn or S.training()) then return "You died capturing it" end S.status=flag.short..": respawning" for _=1,3 do if S.ready() then break end end
+	elseif not S.evade() then local who=S.clearOnly and guard(pole.Position,GUARD) if who then return who.." is guarding it" end S.status="Going for the "..flag.short
+	local spot=cover(pole) or pole.Position+Vector3.new(4,-4.8,0) S.raidAt=pole.Position
+	if dist(spot)>4 and not (approach(flag,pole,spot) and travel(spot,4)) then misses=misses+1 if misses>6 then return "Couldn't reach it" end task.wait(0.2)
+	else tries=tries+1 if tries>10 then return "Kept getting chased off" end
+	--The prompt finished, but the flag isn't yours.
+	if hold(flag,prompt,pole) and not select(2,flagOwner(flag)) then refused=refused+1 if refused>=2 then return "The game didn't accept the capture" end end end end end end
+	function S.forgetBalls() table.clear(thrown) lane,early=nil,false end
+	--Why a flag isn't being captured right now, or nil.
+	local function waiting(flag) local left=(S.flagRetry[flag.object] or 0)-os.clock() if left>0 then return ("%s, next try in %s"):format(flag.note or "Waiting",left<60 and math.ceil(left).."s" or math.ceil(left/60).." min") end
+	local prompt,pole=promptOf(flag) if not prompt then return "not on the map" end if not prompt.Enabled then return "can't be captured now" end local who=S.clearOnly and guard(pole.Position,GUARD) if who then return who.." is guarding it" end
+	who=S.clearOnly and S.seenAt(pole.Position) return who and who.." can see it, teleporting is paused" or nil end
+	--True if there's a flag to capture now: S.nextFlag.
+	function S.flagJob() if S.dead or not lp:GetAttribute("Teleport") then return false end for _,flag in ipairs(FLAGS) do if S[flag.key] and not select(2,flagOwner(flag)) and not waiting(flag)
+	and not (S.clearOnly and alive() and S.seenAt(root.Position)) then S.nextFlag=flag return true end end return false end
+	function S.runFlag(flag) if not S.ready() then return end local home,hidden=S.hold or root.Position,char:HasTag("Invisibility") S.raid=true local ok,result,won=pcall(capture,flag)
+	--The first teleport back is still part of it: careful mode would keep you standing in the line of fire.
+	if not S.clearOnly then bindCharacter() if alive() then local way=home-root.Position pcall(hop,way.Magnitude>MAX_HOP and root.Position+way.Unit*MAX_HOP or home) end end S.raid,S.raidAt=false,nil S.forgetBalls()
+	if not ok then warn("[Flags] "..tostring(result)) result="Error, see console" end S.flagRetry[flag.object]=os.clock()+(won and 15 or result:find("guarding") and 20 or result:find("died") and 300 or 120) flag.note=not won and result or nil
+	notify(won and result or flag.short..": "..result,"Flags") S.comeBack(home,hidden,result) end
+	--One line per flag: whose it is and what the script is waiting for.
+	function S.flagText() local lines={} for _,flag in ipairs(FLAGS) do local owner,mine=flagOwner(flag) local why=S[flag.key] and not mine and waiting(flag)
+	lines[#lines+1]=("%s: %s%s"):format(flag.short,mine and "yours" or owner,why and " ("..why..")" or "") end if S.dodged>0 then lines[#lines+1]="Energy balls dodged: "..S.dodged end return table.concat(lines,"\n") end end
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
-local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","boss","races","esp","discord","server"}
+local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","boss","fort","soulFlag","tpmFlag","clearOnly","dodge","races","esp","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
 function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
@@ -675,6 +790,11 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 	FormatValue=function(name) local info=PATTERNS[name] return ("%s (%s)"):format(name,info and info.label or "timers vary") end,
 	Callback=function(name) if not name or S.pattern==name then return end S.pattern=name S.save() end})
 	ui.once=box:AddButton({Text="Collect once",Func=function() if S.busy then S.auto,S.stop=false,true S.save() else S.once=true end end})
+	box=group(tab.Orbs,"Left","Flags","flag") ui.flags=box:AddLabel("",true)
+	toggle(box,"fort","Capture the Fort","Takes it whenever someone else has it, from the closed room under the flag, then comes back.")
+	toggle(box,"soulFlag","Capture the Soul flag","Takes it whenever someone else has it, then comes back.") toggle(box,"tpmFlag","Capture the TPM flag","Takes it whenever someone else has it, then comes back.")
+	toggle(box,"clearOnly","Only when unguarded","On: waits while someone strong enough to hurt you is near the flag, or anyone can see it. Off: goes anyway and dodges, even while seen.")
+	toggle(box,"dodge","Dodge energy balls (R)","While capturing or training: teleports out of the path of R attacks that would hit you, then goes back. Not used in death training.")
 	ui.orbs=group(tab.Orbs,"Left","On the map","map") ui.total=ui.orbs:AddLabel("",true)
 	box=group(tab.Orbs,"Right","Merchant","store") ui.merchant=box:AddLabel("Away",true)
 	toggle(box,"watch","Watch merchant","Alerts you when the merchant appears and buys what's picked below, going on with the next level while you can afford it.")
@@ -695,7 +815,7 @@ do local box=group(tab.Settings,"Left","Window","settings") box:AddLabel("Settin
 	Lib.ToggleKeybind=picker picker:OnChanged(function() if S.key~=picker.Value then S.key=picker.Value S.save() end end)
 	box:AddButton({Text="Close script",Risky=true,DoubleClick=true,Tooltip="Stops everything and brings you back. Click twice.",Func=function() S.close() end})
 	box=group(tab.Settings,"Right","Teleporting","eye")
-	toggle(box,"careful","Don't teleport while seen","Pauses every teleport while another player could see you or the place you're going to. Not needed while you're invisible.")
+	toggle(box,"careful","Don't teleport while seen","Pauses every teleport while another player could see you or the place you're going to. Being invisible only hides you from players with less Psychic Power than you.")
 	box:AddSlider("sight",{Text="Sight distance",Default=S.sight,Min=100,Max=2000,Rounding=0,Suffix=" studs",Tooltip="Players farther away than this don't count.",
 	Callback=function(n) if S.sight==n then return end S.sight=n S.changedAt=os.clock() end})
 	end
@@ -772,7 +892,7 @@ local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key
 	local active=S.trainFrom~=nil setText(ui.zone,not active and "Not training" or S.zone and ("Zone: %s %s%s"):format(S.zone.kind,S.zone.name,S.zone.safe and "" or " (deadly)") or "On the ground")
 	setText(ui.gains,active and gains("\n") or "-") setText(ui.deaths,("Deaths: %d"):format(S.deaths))
 	setText(ui.move,"Next AFK move: "..(active and S.afk and (S.moveWaits and "when unseen" or ("%d min"):format(math.max(math.ceil((S.moveAt-os.clock())/60),0))) or "-")) updatePlayers()
-	setText(ui.bossState,S.bossText()) setText(ui.bossPlan,S.bossPlan())
+	setText(ui.bossState,S.bossText()) setText(ui.bossPlan,S.bossPlan()) setText(ui.flags,S.flagText())
 	trackMerchant() local state=S.note or (S.visit and "Here now" or S.leftAt and "Away, left "..S.ago(S.leftAt) or "Away")
 	local item,why=shopItem(S.buy) local cost=item and itemPrice(item)
 	if not S.note and item and level("Souls")<cost then state=("%s, need %s more Souls"):format(state,short(cost-level("Souls"))) end
@@ -788,6 +908,8 @@ task.spawn(function()
 	if not S.auto then wake=0 end if job then S.stop,S.busy=false,true local ok,err=pcall(runMerchant,job) S.busy,S.returning=false,false if not ok then S.tries=3
 	warn("[Merchant] "..tostring(err)) end elseif S.trainFrom and not training() then S.stop,S.busy=false,true pcall(stopTraining) S.busy,S.returning,S.trainFrom=false,false,nil
 	result=S.status
+	elseif S.flagJob() then S.stop,S.busy=false,true local ok,err=pcall(S.runFlag,S.nextFlag) S.busy,S.returning=false,false if not ok then
+	S.flagRetry[S.nextFlag.object]=os.clock()+300 warn("[Flags] "..tostring(err)) end result=S.status
 	elseif S.bossJob() then S.stop,S.busy=false,true local ok,err=pcall(S.runBoss) S.busy,S.returning=false,false if not ok then S.bossRetry=os.clock()+600
 	warn("[Overseer] "..tostring(err)) end result=S.status
 	--A special orb appearing cuts the wait between sweeps short.
