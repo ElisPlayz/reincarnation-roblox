@@ -1,7 +1,7 @@
 --SPTS: Legends script (GameId 10148882036): orb collector, merchant, flags, Overseer boss, race rolls, death training, player stats, Discord. COMPACT: edit this file directly.
 --FIND: grep "--##" for sections, "function name" for code. Read only the lines you need. Lines are packed to about 170 characters.
 --STYLE: no spaces around operators, top-level statements start at column 0, everything inside them has one tab. Running it again replaces the old window.
---STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch boss(kills the Overseer) fort soulFlag tpmFlag(flags to capture) clearOnly(only unguarded flags) dodge(R attacks) races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs).
+--STATE is all in S (getgenv().SPTSSouls). Switches: auto train(death training) bt fs ps ms jf afk careful(no teleports while seen) respawn invisible watch boss(kills the Overseer) fort soulFlag tpmFlag(flags to capture) clearOnly(only unguarded flags) dodge(R attacks) races esp(player tags on screen) discord server. Choices: pattern buy(stage cheapest nothing or a shop item id) tab x y w h key(shows or hides the window) minutes sight(studs) view angle viewFar(camera).
 -- Live: status(text shown) busy stop returning once hold(mid-air spot to keep) zone deaths trainFrom visit(merchant position) note dead(closed) finished.
 --ADD a switch: S.x default, name in TOGGLES (saves it and keeps it in sync), toggle(box,"x",text,tip) in GUI, which makes it ui.x, so give no other element that name. ADD a box: group(tab.Name,"Left",title,icon). ADD a tab: tab.Name=Window:AddTab(name,lucide icon).
 --WINDOW: Obsidian library (Lib, Window; docs.mspaint.cc/obsidian), pinned by UI_COMMIT. ui=elements. refresh() copies S to them 5 times a second. S.status is the footer.
@@ -671,7 +671,7 @@ do local Tags=game:GetService("CollectionService") local RANGE,HOLD,DEATHS=17.7,
 	local function hold(flag,prompt,pole) local done,near,base,range,cam,me,walk=false,false,root.Position,prompt.MaxActivationDistance,workspace.CurrentCamera,hum,hum.WalkSpeed
 	local signal=prompt.Triggered:Connect(function(p) if p==lp then done,near=true,alive() and dist(pole.Position)<=RANGE+0.3 end end) prompt.MaxActivationDistance=DODGE_RANGE
 	local start,pressed=nil,0 local began,ended=prompt.PromptButtonHoldBegan:Connect(function(p) if p==lp then start=os.clock() end end),prompt.PromptButtonHoldEnded:Connect(function(p) if p==lp then start=nil end end)
-	local view,arrived=CFrame.lookAt(pole.Position+Vector3.new(30,22,30),pole.Position),os.clock() local startAt=arrived+startDelay() local ok,err=pcall(function() local rays,run,checkAt,goal,goalAt=sightRays(),false,0,nil,0
+	local view,arrived=CFrame.lookAt(pole.Position+Vector3.new(30,22,30),pole.Position),os.clock() local startAt=arrived+startDelay() S.filming=true local ok,err=pcall(function() local rays,run,checkAt,goal,goalAt=sightRays(),false,0,nil,0
 	while alive() and not done and not S.stop and S[flag.key] do local now=os.clock() local left=start and HOLD-(now-start) or HOLD if left<-0.7 or not start and now-arrived>8 then break end
 	--Respawning resets the camera a few seconds later. The prompt needs a moment on camera before it can be pressed.
 	if cam.CameraType~=Enum.CameraType.Scriptable then cam.CameraType=Enum.CameraType.Scriptable end cam.CFrame=view
@@ -682,7 +682,7 @@ do local Tags=game:GetService("CollectionService") local RANGE,HOLD,DEATHS=17.7,
 	if now>=checkAt then checkAt=now+0.2 run=exposed(root.Position,rays)>0 me.WalkSpeed=run and 60 or walk end
 	--A new direction every fraction of a second, so nobody can lead their aim.
 	if run then if now>=goalAt then goalAt=now+rng:NextNumber(0.15,0.4) local a,r=rng:NextNumber(0,2*math.pi),rng:NextNumber(3,10) goal=Vector3.new(pole.Position.X+math.cos(a)*r,root.Position.Y,pole.Position.Z+math.sin(a)*r) end me:MoveTo(goal) end task.wait() end end)
-	prompt:InputHoldEnd() prompt.MaxActivationDistance=range signal:Disconnect() began:Disconnect() ended:Disconnect() cam.CameraType=Enum.CameraType.Custom if me.Parent then me.WalkSpeed=walk if alive() then me:MoveTo(root.Position) end end if not ok then warn("[Flags] "..tostring(err)) end
+	prompt:InputHoldEnd() prompt.MaxActivationDistance=range signal:Disconnect() began:Disconnect() ended:Disconnect() S.filming=false cam.CameraType=Enum.CameraType.Custom if me.Parent then me.WalkSpeed=walk if alive() then me:MoveTo(root.Position) end end if not ok then warn("[Flags] "..tostring(err)) end
 	--The owner changes a moment after the prompt is done.
 	local t=os.clock() while near and os.clock()-t<2 and not select(2,flagOwner(flag)) do task.wait() end return near end
 	local function promptOf(flag) local object=workspace:FindFirstChild(flag.object) local prompt=object and object:FindFirstChildWhichIsA("ProximityPrompt",true) return prompt,prompt and prompt.Parent end
@@ -710,18 +710,56 @@ do local Tags=game:GetService("CollectionService") local RANGE,HOLD,DEATHS=17.7,
 	and not (S.clearOnly and alive() and S.seenAt(root.Position)) then S.nextFlag=flag return true end end return false end
 	function S.runFlag(flag) if not S.ready() then return end local home,hidden=S.hold or root.Position,char:HasTag("Invisibility") S.raid=true local ok,result,won=pcall(capture,flag)
 	--The first teleport back is still part of it: careful mode would keep you standing in the line of fire.
-	if not S.clearOnly then bindCharacter() if alive() then local way=home-root.Position pcall(hop,way.Magnitude>MAX_HOP and root.Position+way.Unit*MAX_HOP or home) end end S.raid,S.raidAt=false,nil S.forgetBalls()
+	if not S.clearOnly then bindCharacter() if alive() then local way=home-root.Position pcall(hop,way.Magnitude>MAX_HOP and root.Position+way.Unit*MAX_HOP or home) end end S.raid,S.raidAt,S.filming=false,nil,false S.forgetBalls()
 	if not ok then warn("[Flags] "..tostring(result)) result="Error, see console" end S.flagRetry[flag.object]=os.clock()+(won and 15 or result:find("guarding") and 20 or result:find("died") and 300 or 120) flag.note=not won and result or nil
 	notify(won and result or flag.short..": "..result,"Flags") S.comeBack(home,hidden,result) end
 	--One line per flag: whose it is and what the script is waiting for.
 	function S.flagText() local lines={} for _,flag in ipairs(FLAGS) do local owner,mine=flagOwner(flag) local why=S[flag.key] and not mine and waiting(flag)
 	lines[#lines+1]=("%s: %s%s"):format(flag.short,mine and "yours" or owner,why and " ("..why..")" or "") end if S.dodged>0 then lines[#lines+1]="Energy balls dodged: "..S.dodged end return table.concat(lines,"\n") end end
+--## camera
+--Watching other places. Only the camera moves: your character stays where it is and every job goes on. Everything is loaded at any distance, so any place can be shown.
+--view: "you", "flag:<object>", "boss", "merchant" or "player:<name>", not saved. angle: free(the game's own camera around it: drag and scroll) circle above.
+--viewFar: studs, for the last two. filming: a flag capture needs the camera for a moment.
+S.view,S.angle,S.viewFar,S.filming="you","free",80,false
+do local ANGLES={free="Free look",circle="Circling",above="From above"} S.angles={"free","circle","above"} function S.angleName(id) return ANGLES[id] or tostring(id) end
+	function S.views() local list={"you"} for _,flag in ipairs(FLAGS) do list[#list+1]="flag:"..flag.object end list[#list+1]="boss" list[#list+1]="merchant"
+	local names={} for _,p in ipairs(Players:GetPlayers()) do if p~=lp then names[#names+1]="player:"..p.Name end end table.sort(names) for _,id in ipairs(names) do list[#list+1]=id end return list end
+	local function flagOf(id) for _,flag in ipairs(FLAGS) do if id=="flag:"..flag.object then return flag end end end
+	local function playerOf(id) local name=id:match("^player:(.+)") return name and Players:FindFirstChild(name),name end
+	function S.viewName(id) if type(id)~="string" then return "" end local flag,p,name=flagOf(id),playerOf(id) return flag and flag.short or p and (p.DisplayName==p.Name and p.Name or p.DisplayName.." @"..p.Name) or name
+	or id=="boss" and "Overseer" or id=="merchant" and "Merchant" or "Yourself" end
+	--The part to look at, or nil if it isn't there right now.
+	local function target(id) local flag=flagOf(id) if flag then local object=workspace:FindFirstChild(flag.object) return object and object:FindFirstChild("FlagPole",true) end
+	local model if id=="boss" then model=workspace:FindFirstChild("Overseer") elseif id=="merchant" then model=workspace:FindFirstChild("TravelingMerchant") else local p=playerOf(id) model=p and p.Character end
+	return model and (model:FindFirstChild("HumanoidRootPart") or model:FindFirstChildWhichIsA("BasePart",true)) end
+	function S.watchView(id) if S.view~=id then S.view=id or "you" end end
+	local shown,at,turn="you",nil,0 --what the camera shows; the last place it was seen; circling angle
+	local function home(cam) local h=lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") if h then cam.CameraSubject=h end cam.CameraType=Enum.CameraType.Custom return h~=nil end
+	function S.viewStep(dt) local cam=workspace.CurrentCamera if S.filming or not cam then return end if S.view:find("^player:") and not playerOf(S.view) then notify(S.viewName(S.view).." left the server","Camera") S.view="you" end
+	if S.view=="you" then local subject=cam.CameraSubject
+	--Also when you died while the script had the camera: it would stay with your old character.
+	if (shown~="you" or not subject or not subject:IsDescendantOf(workspace)) and home(cam) then shown,at="you",nil end return end if S.view~=shown then shown,at=S.view,nil end
+	local part=target(S.view) at=part and part.Position or at if not at then if cam.CameraType~=Enum.CameraType.Custom then home(cam) end return end
+	if S.angle=="free" then if part then if cam.CameraType~=Enum.CameraType.Custom then cam.CameraType=Enum.CameraType.Custom end if cam.CameraSubject~=part then cam.CameraSubject=part end end return end
+	if cam.CameraType~=Enum.CameraType.Scriptable then cam.CameraType=Enum.CameraType.Scriptable end turn=(turn+dt*0.25)%(2*math.pi) local d=S.viewFar
+	cam.CFrame=CFrame.lookAt(at+(S.angle=="above" and Vector3.new(0,d,d*0.05) or Vector3.new(math.cos(turn)*d*0.9,d*0.43,math.sin(turn)*d*0.9)),at) cam.Focus=CFrame.new(at) end
+	local name="SPTSCamera"..os.clock() local run=game:GetService("RunService") local failed=false
+	run:BindToRenderStep(name,Enum.RenderPriority.Camera.Value+1,function(dt) if S.dead then run:UnbindFromRenderStep(name) if S.view~="you" then S.filming,S.view=false,"you" pcall(S.viewStep,0) end return end
+	local ok,err=pcall(S.viewStep,dt) if not ok and not failed then failed=true warn("[Camera] "..tostring(err)) end end)
+	--What's being watched, in words: its state and who is near it, closest first.
+	function S.viewText() local id=S.view if id=="you" then return "Pick something to watch. Your character stays where it is." end local flag,p,part=flagOf(id),playerOf(id),target(id) local lines={} if flag then local owner,mine=flagOwner(flag)
+	lines[1]="Held by: "..(mine and "you" or owner) elseif id=="boss" then lines[1]=S.bossText() elseif id=="merchant" then lines[1]=part and "Here now" or S.leftAt and "Away, left "..S.ago(S.leftAt) or "Away"
+	elseif p then lines[1]=S.whereIs(p) end if not part then lines[#lines+1]="Not on the map right now" return table.concat(lines,"\n") end
+	local close={} for _,other in ipairs(Players:GetPlayers()) do local body=other~=p and S.rootOf(other) local d=body and (body.Position-part.Position).Magnitude if d and d<=500 then close[#close+1]={p=other,d=d} end end table.sort(close,function(a,b) return a.d<b.d end)
+	if #close==0 then lines[#lines+1]="Nobody within 500 studs" else lines[#lines+1]="Within 500 studs:" for i=1,math.min(#close,6) do local other=close[i].p
+	lines[#lines+1]=("%s, %d studs%s"):format(other==lp and "You" or other.DisplayName,close[i].d,other==lp and "" or (tonumber(other:GetAttribute("TotalPower")) or 0)>level("TotalPower") and ", stronger" or ", weaker") end end
+	return table.concat(lines,"\n") end end
 --## saved settings
 --What the window shows, saved whenever you change something or move or resize the window,
 --and applied on every run. Closing the window doesn't change it.
 local CONFIG_FILE=S.file("config","json") local TOGGLES={"auto","train","bt","fs","ps","ms","jf","afk","careful","respawn","invisible","watch","boss","fort","soulFlag","tpmFlag","clearOnly","dodge","races","esp","discord","server"}
 S.w,S.h,S.key=720,520,"RightControl"
-function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight}
+function S.save() if S.dead or not writefile then return end local config={pattern=S.pattern,buy=S.buy,tab=S.tab,x=S.x,y=S.y,width=S.w,height=S.h,key=S.key,minutes=S.minutes,sight=S.sight,angle=S.angle,viewFar=S.viewFar}
 	for _,key in ipairs(TOGGLES) do config[key]=S[key]==true end local ok,err=pcall(function() writefile(CONFIG_FILE,HttpService:JSONEncode(config)) end)
 	if not ok then warn("[Config] Couldn't save: "..tostring(err)) end end
 --Anything missing or invalid in the file keeps its default.
@@ -733,6 +771,7 @@ local function loadConfig() if not (isfile and isfile(CONFIG_FILE)) then return 
 	local choice=({["Soul Stage IV"]="stage",["Soul Gain +1"]="MerchantSoulFlatBuff",["Soul Gain buff"]="MerchantSoulBuff",["Nothing (alert only)"]="nothing"})[config.buy] or config.buy
 	if choice~=nil then S.buy=table.find(buyChoices(),choice) and choice or "nothing" end S.tab=config.tab if type(config.minutes)=="number" then S.minutes=math.clamp(math.floor(config.minutes),1,60) end
 	if type(config.sight)=="number" then S.sight=math.clamp(math.floor(config.sight),100,2000) end
+	if table.find(S.angles,config.angle) then S.angle=config.angle end if type(config.viewFar)=="number" then S.viewFar=math.clamp(math.floor(config.viewFar),20,400) end
 	if type(config.key)=="string" and pcall(function() return Enum.KeyCode[config.key] end) then S.key=config.key end
 	--Size and position are kept on screen, in case the game window is smaller now. The library limits the size itself.
 	local screen=workspace.CurrentCamera.ViewportSize if type(config.width)=="number" and type(config.height)=="number" then S.w,S.h=config.width,config.height end
@@ -748,6 +787,7 @@ tab.Training=Window:AddTab("Training","dumbbell")
 tab.Orbs=Window:AddTab("Orbs","gem")
 tab.Races=Window:AddTab("Races","dices")
 S.playersPage,tab.Players=Window:AddCustomTab("Players","users")
+tab.Camera=Window:AddTab("Camera","video")
 tab.Discord=Window:AddTab("Discord","bell")
 tab.Settings=Window:AddTab("Settings","settings")
 if tab[S.tab] then tab[S.tab]:Show() end
@@ -806,6 +846,15 @@ do local box=group(tab.Orbs,"Left","Collecting","magnet")
 do local box=group(tab.Races,"Left","Rolling","dices")
 	toggle(box,"races","Roll races","Spends your Roll Tokens on race rolls as they come in. If the game's own auto roll is on, that goes first.") ui.rolls=box:AddLabel("",true)
 	ui.raceList=group(tab.Races,"Right","Your races","users"):AddLabel("",true) end
+do local box=group(tab.Camera,"Left","Camera","video")
+	ui.view=box:AddDropdown("view",{Text="Watch",Values=S.views(),Default=S.view,Tooltip="Moves only the camera. Your movement keys still move your character.",FormatListValue=S.viewName,FormatDisplayValue=S.viewName,
+	Callback=function(id) if id then S.watchView(id) end end})
+	ui.angle=box:AddDropdown("angle",{Text="Angle",Values=S.angles,Default=S.angle,Tooltip="Free look: drag with the right mouse button to turn, scroll to zoom.",FormatValue=S.angleName,
+	Callback=function(id) if not id or S.angle==id then return end S.angle=id S.save() end})
+	box:AddSlider("viewFar",{Text="Distance",Default=S.viewFar,Min=20,Max=400,Rounding=0,Suffix=" studs",Tooltip="For Circling and From above. With Free look, scroll instead.",
+	Callback=function(n) if S.viewFar==n then return end S.viewFar=n S.changedAt=os.clock() end})
+	box:AddButton({Text="Next view",Func=function() local list=S.views() S.watchView(list[(table.find(list,S.view) or 1)%#list+1]) end}) box:AddButton({Text="Back to yourself",Func=function() S.watchView("you") end})
+	ui.viewInfo=group(tab.Camera,"Right","What's there","eye"):AddLabel("",true) end
 do local box=group(tab.Discord,"Left","Discord","bell") local extra={Disabled=not webhook,DisabledTooltip="No webhook found in "..WEBHOOK_FILE}
 	toggle(box,"discord","Merchant alerts","Sends a message when the merchant appears or leaves, or something is bought. Works even with Watch merchant off.",extra)
 	toggle(box,"server","Server monitor","Keeps one message up to date with the server, and alerts you when a flag changes hands.",extra)
@@ -859,7 +908,11 @@ do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme
 	local function addCard(p) local card={cells={},values={}} card.frame=new("Frame",{Name=p.Name,BackgroundColor3=scheme.BackgroundColor,BorderSizePixel=0},page)
 	new("UICorner",{CornerRadius=UDim.new(0,Lib.CornerRadius)},card.frame) new("UIStroke",{Color=p==lp and scheme.AccentColor or scheme.OutlineColor},card.frame)
 	label({Position=UDim2.fromOffset(10,5),Size=UDim2.new(1,-120,0,20),TextSize=14,Text=(p.DisplayName==p.Name and p.Name or p.DisplayName.." @"..p.Name)
-	..(p==lp and " (you)" or "")},card.frame) card.where=label({Position=UDim2.fromOffset(10,25),Size=UDim2.new(1,-20,0,18),TextColor3=scheme.AccentColor},card.frame) card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
+	..(p==lp and " (you)" or "")},card.frame) card.where=label({Position=UDim2.fromOffset(10,25),Size=UDim2.new(1,p==lp and -20 or -80,0,18),TextColor3=scheme.AccentColor},card.frame)
+	--Moves the camera to this player, or back to you.
+	if p~=lp then card.watch=new("TextButton",{Name="Watch",Text="Watch",Position=UDim2.new(1,-66,0,26),Size=UDim2.fromOffset(56,18),BackgroundColor3=scheme.MainColor,BorderSizePixel=0,FontFace=scheme.Font,TextSize=12,
+	TextColor3=scheme.FontColor},card.frame) new("UICorner",{CornerRadius=UDim.new(0,Lib.CornerRadius)},card.watch) new("UIStroke",{Color=scheme.OutlineColor,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},card.watch)
+	card.watch.MouseButton1Click:Connect(function() S.watchView(S.view=="player:"..p.Name and "you" or "player:"..p.Name) end) end card.state=label({Position=UDim2.new(1,-110,0,5),Size=UDim2.fromOffset(100,20),
 	TextTransparency=0.4,TextXAlignment=Enum.TextXAlignment.Right},card.frame) local grid=new("Frame",{Name="Stats",Position=UDim2.fromOffset(10,0),
 	Size=UDim2.new(1,-10,1,0),BackgroundTransparency=1},card.frame) for i,stat in ipairs(STATS) do local cell=new("Frame",{Name=stat[1],BackgroundTransparency=1},grid)
 	local share=stat[4] or 0.5 label({Size=UDim2.fromScale(share,1),TextTransparency=0.4,Text=stat[1]},cell) card.cells[i]=cell
@@ -867,7 +920,7 @@ do local CELL_W,CELL_H,TOP=165,18,48 local scheme=Lib.Scheme
 	return card end local updatedAt=-math.huge function updatePlayers() for p,card in pairs(cards) do if p.Parent~=Players then card.frame:Destroy() cards[p]=nil end end
 	if not Lib.Toggled or S.tab~="Players" or os.clock()-updatedAt<0.5 then return end updatedAt=os.clock() local list=Players:GetPlayers() table.sort(list,function(a,b)
 	local x,y=tonumber(a:GetAttribute("TotalPower")) or 0,tonumber(b:GetAttribute("TotalPower")) or 0 if x~=y then return x>y end return a.Name<b.Name end)
-	for order,p in ipairs(list) do local card=cards[p] or addCard(p) cards[p]=card card.frame.LayoutOrder=order card.where.Text=S.whereIs(p) local stats=p:FindFirstChild("leaderstats")
+	for order,p in ipairs(list) do local card=cards[p] or addCard(p) cards[p]=card card.frame.LayoutOrder=order card.where.Text=S.whereIs(p) if card.watch then local on=S.view=="player:"..p.Name card.watch.Text,card.watch.TextColor3=on and "Stop" or "Watch",on and scheme.AccentColor or scheme.FontColor end local stats=p:FindFirstChild("leaderstats")
 	local state=stats and stats:FindFirstChild("Status") card.state.Text=state and tostring(state.Value) or "" for i,stat in ipairs(STATS) do local read=stat[2]
 	local n=type(read)=="function" and read(p) or type(read)=="string" and tonumber(p:GetAttribute(read)) card.values[i].Text=n and stat[3](n) or "-" end end end end
 --Also runs when something else unloads the library.
@@ -878,6 +931,8 @@ Lib:OnUnload(S.close)
 for _,property in ipairs({"Position","Size"}) do Lib:GiveSignal(Window.MainFrame:GetPropertyChangedSignal(property):Connect(function() S.changedAt=os.clock() end)) end
 local function refresh() for _,key in ipairs(TOGGLES) do if ui[key].Value~=S[key] then ui[key]:SetValue(S[key]) end end
 	if ui.pattern.Value~=S.pattern then ui.pattern:SetValue(S.pattern) end
+	if ui.angle.Value~=S.angle then ui.angle:SetValue(S.angle) end local views=S.views() local key=table.concat(views,"\n") if S.viewList~=key then S.viewList=key ui.view:SetValues(views) end
+	if ui.view.Value~=S.view and table.find(views,S.view) then ui.view:SetValue(S.view) end if S.tab=="Camera" then setText(ui.viewInfo,S.viewText()) end
 	--Prices, levels and items change while playing, so the list is rebuilt when its text does.
 	local choices,labels=buyChoices(),{} for i,choice in ipairs(choices) do labels[i]=buyLabel(choice) end local text=table.concat(labels,"\n")
 	if S.buyText~=text then S.buyText=text ui.buy:SetValues(choices) end if ui.buy.Value~=S.buy and table.find(choices,S.buy) then ui.buy:SetValue(S.buy) end
